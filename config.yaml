@@ -1,0 +1,65 @@
+# Every setting an experiment changes lives here.
+# Override per run: --set agent.max_steps=4 --set reliability.fault_rate=0
+
+app:
+  db_path: servicemate/db/servicemate.db
+  log_dir: logs/dev              # final run: --set app.log_dir=logs/final
+  results_dir: results/dev
+
+models:                          # both local via Ollama (OpenAI-compatible endpoint)
+  A:
+    base_url: "http://localhost:11434/v1"
+    model: "qwen2.5:7b-instruct"     # record the exact tag + quantization in the report
+    api_key_env: MODEL_A_API_KEY
+  B:
+    base_url: "http://localhost:11434/v1"
+    model: "llama3.1:8b"
+    api_key_env: MODEL_B_API_KEY
+  # Optional hosted model, if you add one later:
+  # H:
+  #   base_url: "https://<provider>/v1"
+  #   model: "<model-id>"
+  #   api_key_env: MODEL_H_API_KEY
+default_model: A
+
+generation:                      # per kind of LLM call (Task 2d)
+  parse:   {temperature: 0.0, json: true,  max_tokens: 300}
+  repair:  {temperature: 0.0, json: true,  max_tokens: 300}
+  agent:   {temperature: 0.0, json: false, max_tokens: 400}
+  extract: {temperature: 0.0, json: true,  max_tokens: 150}
+  summary: {temperature: 0.2, json: false, max_tokens: 120}
+
+prompts:
+  parse: parse_v2.md             # parse_v1.md for the "before" run (Task 2a)
+  agent: agent_v2.md
+  few_shot: true                 # false = zero-shot (Task 2b)
+
+agent:
+  mode: react                    # or baseline (Task 3c)
+  max_steps: 6
+  fast_path: true                # false = send read-only asks through ReAct (Task 5b "before")
+
+reliability:                     # challenge 4
+  fault_rate: 0.2
+  seed: 136
+  retry_waits_s: [0.5, 1.0]
+  max_consecutive_failures: 3
+  fail_after_commit: false       # edge case: write commits, then the reply is "lost"
+
+budget:                          # Task 4e
+  total_tokens: 3000
+  reply_tokens: 400
+  cut_strategy: priority         # or oldest_first
+
+memory:                          # Task 4b / 4c
+  short_term: window             # or summary
+  window_turns: 6
+  ranking: relevance_recency     # or recency
+
+rules:
+  open: "09:00"
+  close: "19:00"
+  cancel_cutoff_hours: 2
+  max_active_bookings_per_pet: 2
+  large_dog_slot_minutes: 90
+  service_minutes: {bath: 45, nail_trim: 30, haircut: 60, full_groom: 90}

@@ -1,0 +1,8 @@
+openai>=1.40        # OpenAI-compatible client; talks to Ollama at localhost:11434/v1
+pydantic>=2.6       # schema checks for the parse output and tool inputs
+python-dotenv
+pyyaml
+dateparser          # "Dec 21", "next Sunday" -> date, relative to the session date
+tiktoken            # approximate token counts for the budget
+rich                # readable CLI for screenshots
+pytest

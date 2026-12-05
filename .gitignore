@@ -1,0 +1,10 @@
+.venv/
+__pycache__/
+*.pyc
+.env
+*.db
+logs/dev/
+results/dev/
+.pytest_cache/
+.DS_Store
+# logs/final/ and results/final/ ARE committed
