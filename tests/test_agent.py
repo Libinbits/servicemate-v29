@@ -1,11 +1,355 @@
-"""Tests for the agent core (owner A). Full tests arrive in Stage 4."""
+"""Tests for the agent core (owner A): router, confirmation, ReAct loop, guard, restart,
+baseline, config and CLI helpers. LLM answers are scripted (see conftest.scripted_llm)."""
+from __future__ import annotations
+
 import importlib
 import pkgutil
+from dataclasses import asdict
+from pathlib import Path
+
+import pytest
+import yaml
 
 import servicemate
+from servicemate import cli
+from servicemate.agent import baseline, confirm, guard, manager, react, router, templates
+from servicemate.config import CFG, apply_overrides, config_hash
+from servicemate.core import state_store
+from servicemate.core.models import Intent, Parsed, Pending, Result, Session, SessionState, ToolCall
+from servicemate.tools import catalog, gateway
+from tests.conftest import parse_answer
+
+BOOK = {"type": "book", "pet": "Bruno", "service": "full_groom", "date": "2026-12-21",
+        "time": "10:00"}
+CHECK = ToolCall("check_slots", {"date": "2026-12-21", "service": "full_groom",
+                                 "pet_id": "P001", "time": "10:00"}, "c1")
+SLOT = "SL-2026-12-21-1400-Anu"
+BOOK_CALL = ToolCall("book_grooming", {"pet_id": "P001", "slot_id": SLOT,
+                                       "service": "full_groom"}, "c2")
+DONE = "Done! Bruno's full groom is booked for Mon 21 Dec at 2:00 pm. Your ref is B9999."
+
+
+def parsed(*types: str, **fields) -> Parsed:
+    return Parsed([Intent(t, **fields) for t in types])
+
+
+@pytest.fixture
+def gateway_spy(monkeypatch):
+    """Record every gateway call as (tool, args, idem_key) and pass it through."""
+    real, calls = gateway.call, []
+
+    def spy(tool, args, session, state, idem_key=None):
+        calls.append((tool, args, idem_key))
+        return real(tool, args, session, state, idem_key=idem_key)
+
+    monkeypatch.setattr(gateway, "call", spy)
+    return calls
 
 
 def test_every_module_imports():
-    """Every module in the package imports without error."""
     for mod in pkgutil.walk_packages(servicemate.__path__, "servicemate."):
         importlib.import_module(mod.name)
+
+
+# --- router -------------------------------------------------------------------------------
+
+@pytest.mark.parametrize("types, path", [
+    (["out_of_scope"], "refuse"),
+    (["forget"], "memory"),
+    (["save_preference", "recall_memory"], "memory"),
+    (["faq"], "workflow"),
+    (["view_bookings"], "workflow"),
+    (["check_slots"], "workflow"),
+    (["faq", "out_of_scope"], "workflow"),
+    (["book"], "react"),
+    (["cancel"], "react"),
+    (["book_usual"], "react"),
+    (["faq", "view_bookings"], "react"),
+    (["forget", "book"], "react"),
+])
+def test_router_paths(types, path):
+    assert router.route(parsed(*types)) == path
+
+
+def test_router_fast_path_off_sends_reads_to_react():
+    CFG["agent"]["fast_path"] = False
+    assert router.route(parsed("faq")) == "react"
+
+
+# --- confirmation ---------------------------------------------------------------------------
+
+@pytest.mark.parametrize("text, answer", [
+    ("yes", "yes"), ("Yes please!", "yes"), ("ok go ahead", "yes"), ("sure", "yes"),
+    ("no", "no"), ("No thanks.", "no"), ("nope", "no"),
+    ("no, 4 pm instead", None), ("yes but at 3pm", None), ("cancel B1001", None),
+    ("what are your hours", None), ("", None),
+])
+def test_yes_no(text, answer):
+    assert confirm.yes_no(text) == answer
+
+
+def _pending_booking(state: SessionState, key: str = "key-123") -> None:
+    state.goals = [BOOK]
+    state.pending = asdict(Pending(kind="tool", tool="book_grooming", args=BOOK_CALL.args,
+                                   idem_key=key, summary="full groom for Bruno"))
+
+
+def test_confirm_yes_runs_saved_write_with_saved_key(session, state, scripted_llm, gateway_spy):
+    _pending_booking(state)
+    scripted_llm(agent=[DONE])
+    reply = confirm.handle(state, "yes", session)
+    assert gateway_spy == [("book_grooming", BOOK_CALL.args, "key-123")]
+    assert state.pending is None and "booked" in reply
+    assert state.turn_results[-1]["status"] == "ok"
+
+
+def test_confirm_no_changes_nothing(session, state, gateway_spy):
+    _pending_booking(state)
+    assert confirm.handle(state, "no", session) == templates.nothing_changed()
+    assert state.pending is None and gateway_spy == []
+
+
+def test_confirm_topic_change_drops_pending_and_handles_new_message(
+        session, state, scripted_llm, gateway_spy, read_log):
+    _pending_booking(state)
+    scripted_llm(parse=[parse_answer({"type": "view_bookings"})])
+    reply = manager.handle_turn(session, state, "actually, show my bookings")
+    assert state.pending is None
+    assert [c[0] for c in gateway_spy] == ["get_my_bookings"]
+    assert "B1001" in reply
+    assert any(l["event"] == "route" and l["path"] == "workflow" for l in read_log())
+
+
+def test_save_memory_yes_saves_fact(session, state, monkeypatch):
+    saved = []
+    monkeypatch.setattr(confirm.long_term, "save", lambda cid, facts, s: saved.append(facts))
+    state.pending = asdict(Pending(kind="save_memory", facts=[{"key": "groomer_pref",
+                                                               "value": "Anu"}]))
+    assert confirm.handle(state, "yes", session) == templates.remembered()
+    assert saved == [[{"key": "groomer_pref", "value": "Anu"}]]
+
+
+# --- ReAct loop -------------------------------------------------------------------------------
+
+def test_loop_pauses_on_write(session, state, scripted_llm, gateway_spy):
+    scripted_llm(agent=[CHECK, BOOK_CALL])
+    reply = react.run(Parsed([Intent(**BOOK)]), state, session)
+    assert reply.startswith("Please confirm:") and "Mon 21 Dec" in reply
+    assert [c[0] for c in gateway_spy] == ["check_slots"]          # write NOT run
+    assert state.pending["tool"] == "book_grooming" and state.pending["idem_key"]
+    saved = SessionState.from_dict(__import__("json").loads(
+        state_store.latest_for("C001")["state_json"]))
+    assert saved.pending == state.pending                            # saved before returning
+
+
+def test_loop_stops_on_identical_call(session, state, scripted_llm, gateway_spy, read_log):
+    scripted_llm(agent=[CHECK, CHECK])
+    reply = react.run(Parsed([Intent(**BOOK)]), state, session)
+    assert reply == templates.nothing_changed()
+    assert len(gateway_spy) == 1 and state.goals == [] and state.scratchpad == []
+    assert any(l["event"] == "react_stop" and l["reason"] == "repeated_call" for l in read_log())
+
+
+def test_loop_stops_at_max_steps(session, state, scripted_llm, gateway_spy):
+    CFG["agent"]["max_steps"] = 3
+    scripted_llm(agent=[ToolCall("get_faq", {"query": f"q{i}"}) for i in range(5)])
+    reply = react.run(parsed("faq", query="q"), state, session)
+    assert reply == templates.nothing_changed() and len(gateway_spy) == 3
+
+
+def test_loop_hides_blocked_tools(session, state, scripted_llm):
+    state.blocked_tools = ["check_slots"]
+    llm = scripted_llm(agent=["Sorry, I can't check slots right now."])
+    react.run(Parsed([Intent(**BOOK)]), state, session)
+    assert "check_slots" not in llm.calls[0][1] and "book_grooming" in llm.calls[0][1]
+
+
+def test_loop_queues_goals_and_pauses_on_second(session, state, scripted_llm):
+    scripted_llm(agent=[ToolCall("get_my_bookings", {}), "You have a bath on Fri 4 Dec.",
+                        ToolCall("cancel_booking", {"booking_ref": "B1001"})])
+    reply = react.run(Parsed([Intent("view_bookings"), Intent("cancel", booking_ref="B1001")]),
+                      state, session)
+    assert reply.startswith("You have a bath") and "Please confirm: cancel the bath" in reply
+    assert [g["type"] for g in state.goals] == ["cancel"]
+
+
+def test_early_stop_after_real_write_reports_it(session, state, scripted_llm):
+    _pending_booking(state)
+    scripted_llm(agent=[BOOK_CALL])          # model repeats the write after it ran
+    state.scratchpad = []
+    reply = confirm.handle(state, "yes", session)
+    assert "is booked" in reply and "B9999" in reply
+
+
+# --- guard -------------------------------------------------------------------------------------
+
+def test_guard_blocks_false_booked(session, state, read_log):
+    assert guard.check("Great, Bruno is booked!", state, session) == templates.nothing_changed()
+    assert any(l["event"] == "guard" and l["action"] == "blocked_false_success"
+               for l in read_log())
+
+
+def test_guard_allows_negated_claim(state):
+    reply = "Sorry, I couldn't book that, so it is not booked."
+    assert guard.check(reply, state) == reply
+
+
+def test_guard_blocks_claim_when_write_failed(state):
+    state.turn_results = [asdict(Result("unavailable", "book_grooming"))]
+    assert guard.check("Your booking is confirmed.", state) == templates.nothing_changed()
+
+
+def test_guard_allows_real_success(state):
+    state.turn_results = [asdict(Result("ok", "book_grooming", {"booking_ref": "B9999",
+                                                                 "pet": "Bruno"}))]
+    assert guard.check("Bruno is booked, ref B9999.", state) == "Bruno is booked, ref B9999."
+
+
+def test_guard_blocks_other_customers_ref(state):
+    assert guard.check("Your booking B4321 is on Monday.", state) == guard.NOT_YOURS
+
+
+def test_guard_blocks_other_customers_pet_when_pets_known(state):
+    state.slots["pets"] = [{"pet_id": "P001", "name": "Bruno"}]
+    assert guard.check("I found a slot for Luna on Mon 21 Dec.", state) == guard.NOT_YOURS
+    ok = "I found a slot for Bruno on Mon 21 Dec."
+    assert guard.check(ok, state) == ok
+
+
+# --- whole turns, restart and logging ------------------------------------------------------------
+
+def test_full_booking_turns_and_log(session, state, scripted_llm, read_log):
+    llm = scripted_llm(parse=[parse_answer(BOOK)], agent=[CHECK, BOOK_CALL, DONE])
+    first = manager.handle_turn(session, state, "Book a full groom for Bruno on Dec 21 at 10am")
+    assert first.startswith("Please confirm:")
+    second = manager.handle_turn(session, state, "yes")
+    assert "booked" in second and state.pending is None and state.slots == {}
+    log = read_log()
+    assert sum(l["event"] == "llm" for l in log) == len(llm.calls) == 4
+    assert [l["tool"] for l in log if l["event"] == "tool"] == ["check_slots", "book_grooming"]
+    assert all(l["cust"].startswith("h:") and "C001" not in str(l) for l in log)
+    assert [l["turn"] for l in log if l["event"] == "turn"] == [1, 2]
+
+
+def test_missing_details_are_asked_and_kept(session, state, scripted_llm):
+    scripted_llm(parse=[parse_answer({"type": "book", "pet": "Bruno", "service": "nail_trim"},
+                                     missing=["date", "time"])])
+    reply = manager.handle_turn(session, state, "Book a nail trim for Bruno")
+    assert reply == "Which date and time would you like?"
+    assert state.slots == {"pet": "Bruno", "service": "nail_trim"}
+
+
+def test_out_of_scope_makes_no_tool_call(session, state, scripted_llm, gateway_spy):
+    scripted_llm(parse=[parse_answer({"type": "out_of_scope"})])
+    assert manager.handle_turn(session, state, "Is my dog sick?") == templates.out_of_scope()
+    assert gateway_spy == []
+
+
+def test_restart_resumes_pending(session, state, scripted_llm, gateway_spy):
+    llm = scripted_llm(parse=[parse_answer(BOOK)], agent=[CHECK, BOOK_CALL])
+    manager.handle_turn(session, state, "Book a full groom for Bruno on Dec 21 at 10am")
+    key = state.pending["idem_key"]
+
+    # restart: new process, new Session object, a later date
+    again = Session(id=state_store.new_session_id(), customer_id="C001", customer_name="Asha",
+                    date="2026-12-02", now="2026-12-02T09:00", exp="test")
+    resumed = state_store.load_or_create("C001", again)
+    assert again.id == session.id and resumed.pending["idem_key"] == key
+    assert "Shall I confirm it?" in templates.greeting("Asha", resumed, [], returning=True)
+
+    llm.queues["agent"].append(DONE)
+    reply = manager.handle_turn(again, resumed, "yes")
+    assert "booked" in reply
+    assert gateway_spy[-1] == ("book_grooming", BOOK_CALL.args, key)
+
+
+def test_no_pending_means_new_session(session, state):
+    nxt = Session(id=state_store.new_session_id(), customer_id="C001", customer_name="Asha",
+                  date="2026-12-02", now="2026-12-02T09:00")
+    state_store.load_or_create("C001", nxt)
+    assert nxt.id != session.id
+
+
+# --- baseline (Task 3c) ---------------------------------------------------------------------------
+
+def test_baseline_refuses_taken_time_without_alternatives(session, state, scripted_llm):
+    llm = scripted_llm(agent=[])
+    reply = baseline.run(Parsed([Intent(**BOOK)]), state, session)       # 10:00 is not free
+    assert reply == baseline.NOT_FREE and state.pending is None and llm.calls == []
+
+
+def test_baseline_books_free_time_without_llm(session, state, scripted_llm):
+    CFG["agent"]["mode"] = "baseline"
+    llm = scripted_llm(agent=[])
+    reply = baseline.run(Parsed([Intent(**{**BOOK, "time": "14:00"})]), state, session)
+    assert reply.startswith("Please confirm:") and state.pending["tool"] == "book_grooming"
+    done = confirm.handle(state, "yes", session)
+    assert "is booked" in done and llm.calls == []
+
+
+def test_baseline_mode_is_used_by_manager(session, state, scripted_llm, read_log):
+    CFG["agent"]["mode"] = "baseline"
+    scripted_llm(parse=[parse_answer(BOOK)], agent=[])
+    assert manager.handle_turn(session, state, "Book ...") == baseline.NOT_FREE
+
+
+def test_baseline_cancel_asks_to_confirm(session, state, scripted_llm):
+    scripted_llm(agent=[])
+    reply = baseline.run(parsed("cancel", booking_ref="B1001"), state, session)
+    assert reply.startswith("Please confirm: cancel the bath for Bruno")
+
+
+# --- config, CLI helpers, case file --------------------------------------------------------------
+
+def test_apply_overrides_parses_types():
+    before = config_hash()
+    apply_overrides(["agent.max_steps=4", "agent.fast_path=false",
+                     "reliability.retry_waits_s=[1, 2]", "new.nested.key=abc"])
+    assert CFG["agent"]["max_steps"] == 4 and CFG["agent"]["fast_path"] is False
+    assert CFG["reliability"]["retry_waits_s"] == [1, 2] and CFG["new"]["nested"]["key"] == "abc"
+    assert config_hash() != before
+
+
+@pytest.mark.parametrize("raw, cid", [("10", "C010"), ("C10", "C010"), ("C-10", "C010"),
+                                      ("c010", "C010"), ("1", "C001"), ("abc", None),
+                                      ("0", None), ("1000", None)])
+def test_normalise_customer_id(raw, cid):
+    assert cli.normalise_customer_id(raw) == cid
+
+
+def test_session_now():
+    assert cli.session_now("2026-12-05", None, "2026-12-05", "15:42") == "2026-12-05T15:42"
+    assert cli.session_now("2026-12-01", None, "2026-12-05", "15:42") == "2026-12-01T10:00"
+    assert cli.session_now("2026-12-01", "09:30", "2026-12-05", "15:42") == "2026-12-01T09:30"
+
+
+def test_cli_fake_booking_end_to_end(monkeypatch, capsys):
+    answers = iter(["Book a full groom for Bruno on Dec 21 at 10am", "yes", "exit"])
+    monkeypatch.setattr("builtins.input", lambda prompt="": next(answers))
+    cli.main(["--fake", "--customer", "1", "--date", "2026-12-01"])
+    out = capsys.readouterr().out
+    name = catalog.get_customer("C001")["name"]
+    assert f"Hi {name}" in out and "Please confirm:" in out and "B9999" in out
+
+
+def test_cli_rejects_unknown_customer(capsys):
+    cli.main(["--fake", "--customer", "77", "--date", "2026-12-01"])
+    assert "can't find customer" in capsys.readouterr().out
+
+
+CASE_KEYS = {"id", "category", "customer"}
+CATEGORIES = {"simple", "missing_details", "multi_ask", "out_of_scope", "multi_step",
+              "business_rule", "failure", "returning_customer"}
+
+
+def test_a_multistep_cases_are_well_formed():
+    cases = yaml.safe_load((Path(__file__).parent / "cases" / "a_multistep.yaml").read_text())
+    assert len(cases) == 6 and len({c["id"] for c in cases}) == 6
+    for case in cases:
+        assert CASE_KEYS <= case.keys() and case["category"] in CATEGORIES
+        assert ("turns" in case) != ("sessions" in case)
+        sessions = case.get("sessions") or [case]
+        for s in sessions:
+            assert s["session_date"] and s["turns"]
+            assert all("user" in t and "expect" in t for t in s["turns"])
+        assert "bookings_added" in case["end_state"]
