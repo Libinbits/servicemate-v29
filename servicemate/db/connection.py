@@ -1,4 +1,3 @@
-# STUB — owner: B — replace with the real implementation
 """SQLite connection helper."""
 from __future__ import annotations
 

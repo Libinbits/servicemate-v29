@@ -1,8 +1,9 @@
-# STUB — owner: B — replace with the real implementation
 """OpenAI-style tool schemas shown to the LLM. customer_id / idem_key are never exposed."""
 from __future__ import annotations
 
-SERVICES = ["bath", "nail_trim", "haircut", "full_groom"]
+from servicemate.config import CFG
+
+SERVICES = list(CFG["rules"]["service_minutes"])
 
 
 def _fn(name: str, description: str, properties: dict, required: list[str]) -> dict:
@@ -25,14 +26,14 @@ SCHEMAS: list[dict] = [
         "Check free grooming slots for one pet on one date. Always call before booking.",
         {"date": {"type": "string", "description": "Date as YYYY-MM-DD."},
          "service": {"type": "string", "enum": SERVICES},
-         "pet_id": {"type": "string", "description": "pet_id from get_my_pets."},
-         "time": {"type": "string", "description": "Preferred start time HH:MM (optional)."}},
+         "pet_id": {"type": "string", "description": "pet_id from get_my_pets, e.g. P001."},
+         "time": {"type": "string", "description": "Preferred start time HH:MM, 24-hour (optional)."}},
         ["date", "service", "pet_id"]),
     _fn("get_my_bookings", "List the customer's bookings. Call before cancelling.",
         {"status": {"type": "string", "enum": ["upcoming", "all"]}}, []),
     _fn("book_grooming",
         "Book a free slot for a pet. The system asks the customer to confirm before it runs.",
-        {"pet_id": {"type": "string"},
+        {"pet_id": {"type": "string", "description": "pet_id from get_my_pets."},
          "slot_id": {"type": "string", "description": "slot_id from check_slots."},
          "service": {"type": "string", "enum": SERVICES}},
         ["pet_id", "slot_id", "service"]),
