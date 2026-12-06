@@ -233,9 +233,23 @@ def _booking_count(session, state) -> int:
     return len(result.data)
 
 
+def _baseline_booking_count(session, state, reliability_baseline: dict) -> int:
+    """Measure initial bookings without consuming a case's injected fault sequence."""
+    reliability = CFG["reliability"]
+    original_reliability = deepcopy(reliability)
+    try:
+        reliability.update(deepcopy(reliability_baseline))
+        reliability["fault_rate"] = 0
+        reliability["fail_after_commit"] = False
+        gateway.reset_faults()
+        return _booking_count(session, state)
+    finally:
+        reliability.update(original_reliability)
+        gateway.reset_faults()
+
+
 def _run_case(case: dict, fault_baseline: dict, experiment: str) -> list[dict]:
     """Seed an isolated DB, run one YAML case, and return turn metric rows."""
-    _apply_faults(case, fault_baseline)
     customer_id = str(case["customer"]).upper()
     session_specs = case.get("sessions") or [{
         "session_date": case["session_date"],
@@ -256,8 +270,11 @@ def _run_case(case: dict, fault_baseline: dict, experiment: str) -> list[dict]:
             exp=experiment,
             case=case["id"],
         )
-        baseline_bookings = _booking_count(initial_session, SessionState())
+        baseline_bookings = _baseline_booking_count(
+            initial_session, SessionState(), fault_baseline
+        )
 
+    _apply_faults(case, fault_baseline)
     rows = []
     case_success = True
     last_session = None

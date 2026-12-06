@@ -137,6 +137,35 @@ def test_eval_runner_treats_yaml_off_as_false(monkeypatch):
     assert CFG["reliability"]["fault_rate"] == 0
 
 
+def test_eval_baseline_booking_count_isolated_from_case_faults(monkeypatch):
+    """Disable and reset injected faults around the out-of-band baseline read."""
+    from copy import deepcopy
+
+    from servicemate.config import CFG
+    from tests import run_eval
+
+    reliability_baseline = deepcopy(CFG["reliability"])
+    monkeypatch.setitem(CFG["reliability"], "fault_rate", 0.9)
+    monkeypatch.setitem(CFG["reliability"], "fail_after_commit", True)
+    reset_calls = []
+    monkeypatch.setattr(run_eval.gateway, "reset_faults",
+                        lambda: reset_calls.append("reset"))
+
+    def count_bookings(session, state):
+        assert CFG["reliability"]["fault_rate"] == 0
+        assert CFG["reliability"]["fail_after_commit"] is False
+        return 2
+
+    monkeypatch.setattr(run_eval, "_booking_count", count_bookings)
+    result = run_eval._baseline_booking_count(
+        _session(), SessionState(), reliability_baseline
+    )
+    assert result == 2
+    assert reset_calls == ["reset", "reset"]
+    assert CFG["reliability"]["fault_rate"] == 0.9
+    assert CFG["reliability"]["fail_after_commit"] is True
+
+
 def test_llm_client_fake_mode_logs_and_returns_response(monkeypatch):
     """Route fake mode through the same response and logging contract."""
     from servicemate.config import CFG
