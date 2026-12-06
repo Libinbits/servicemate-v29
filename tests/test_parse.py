@@ -124,6 +124,14 @@ def test_fake_parser_matches_c_nlu_case_shapes():
             assert parsed.missing == turn["expect"].get("missing", []), case["id"]
 
 
+def test_fake_parser_handles_out_of_scope_without_order_pattern():
+    """Keep fallback intents sortable when their type has no text-order regex."""
+    response = fake.respond(
+        [{"role": "user", "content": "full groom"}], kind="parse"
+    )
+    assert json.loads(response.text) == {"intents": [{"type": "out_of_scope"}]}
+
+
 def test_eval_runner_treats_yaml_off_as_false(monkeypatch):
     """Accept PyYAML's boolean interpretation of the unquoted `off` value."""
     from servicemate.config import CFG

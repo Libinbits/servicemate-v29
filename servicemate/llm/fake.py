@@ -125,7 +125,10 @@ def _parse_answer(text: str) -> dict:
     }
 
     def position(intent: dict) -> int:
-        match = re.search(order_patterns[intent["type"]], text, re.IGNORECASE)
+        pattern = order_patterns.get(intent["type"])
+        if pattern is None:
+            return len(text)
+        match = re.search(pattern, text, re.IGNORECASE)
         return match.start() if match else len(text)
 
     intents.sort(key=position)
