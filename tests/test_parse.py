@@ -276,3 +276,16 @@ def test_cost_estimator_counts_conversations_by_session():
     ])
     assert totals["fewshot"]["conversations"] == 2
     assert totals["fewshot"]["tokens_per_conversation"] == 20
+
+
+def test_cost_estimator_rejects_non_finite_numbers():
+    """Reject NaN and infinite cost assumptions instead of propagating them."""
+    import argparse
+    import pytest
+
+    from scripts.cost_estimate import _positive_number
+
+    assert _positive_number("0.5") == 0.5
+    for value in ("nan", "inf", "-inf"):
+        with pytest.raises(argparse.ArgumentTypeError, match="finite"):
+            _positive_number(value)
