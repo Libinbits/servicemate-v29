@@ -1,14 +1,13 @@
-"""Estimate monthly model cost from measured JSONL usage and latency."""
+"""Estimate model cost from logs.
+
+Run from the repository root with ``python -m scripts.cost_estimate``.
+"""
 from __future__ import annotations
 
 import argparse
 import json
-import sys
 from collections import defaultdict
 from pathlib import Path
-
-if __package__ in {None, ""}:
-    sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 from servicemate.config import CFG, path
 
@@ -33,6 +32,10 @@ def _read_logs(paths: list[Path]) -> list[dict]:
                     entry = json.loads(line)
                 except json.JSONDecodeError as exc:
                     raise ValueError(f"invalid JSON in {log_file}:{line_number}") from exc
+                if not isinstance(entry, dict):
+                    raise ValueError(
+                        f"expected a JSON object in {log_file}:{line_number}"
+                    )
                 if entry.get("event") == "llm":
                     entries.append(entry)
     if not entries:
@@ -47,7 +50,7 @@ def _experiment_totals(entries: list[dict]) -> dict[str, dict]:
     )
     for entry in entries:
         experiment = str(entry.get("exp") or "unknown")
-        conversation = str(entry.get("case") or entry.get("session") or "unknown")
+        conversation = str(entry.get("session") or entry.get("case") or "unknown")
         usage = grouped[experiment][conversation]
         usage["tokens"] += int(entry.get("in_tok") or 0) + int(entry.get("out_tok") or 0)
         usage["latency_ms"] += int(entry.get("ms") or 0)

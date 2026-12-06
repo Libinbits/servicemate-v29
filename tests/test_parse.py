@@ -250,3 +250,29 @@ def test_llm_client_retries_api_error_and_marks_estimated_usage(monkeypatch):
     assert all(event["est"] is True for event in events)
     assert result.prompt_tokens > 0
     assert result.completion_tokens > 0
+
+
+def test_cost_estimator_rejects_non_object_jsonl_entries(tmp_path):
+    """Reject valid JSON scalars/arrays before treating them as log records."""
+    import pytest
+
+    from scripts.cost_estimate import _read_logs
+
+    log = tmp_path / "run.jsonl"
+    log.write_text("null\n", encoding="utf-8")
+    with pytest.raises(ValueError, match="expected a JSON object"):
+        _read_logs([log])
+
+
+def test_cost_estimator_counts_conversations_by_session():
+    """Count separate sessions under one case as separate conversations."""
+    from scripts.cost_estimate import _experiment_totals
+
+    totals = _experiment_totals([
+        {"event": "llm", "exp": "fewshot", "case": "C-NLU-01", "session": "S1",
+         "in_tok": 10, "out_tok": 0, "ms": 100},
+        {"event": "llm", "exp": "fewshot", "case": "C-NLU-01", "session": "S2",
+         "in_tok": 30, "out_tok": 0, "ms": 100},
+    ])
+    assert totals["fewshot"]["conversations"] == 2
+    assert totals["fewshot"]["tokens_per_conversation"] == 20
