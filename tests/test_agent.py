@@ -199,6 +199,45 @@ def test_early_stop_after_real_write_reports_it(session, state, scripted_llm):
     assert "is booked" in reply and booked_ref(state) in reply
 
 
+# --- booking fallback: the model found a free slot but answered with text --------------------
+
+BOOK_11 = Intent("book", pet="Bruno", service="full_groom", date="2026-12-21", time="11:00")
+CHECK_11 = ToolCall("check_slots", {"date": "2026-12-21", "service": "full_groom",
+                                    "pet_id": "P001", "time": "11:00"}, "c11")
+SLOT_11 = "SL-2026-12-21-1100-Ravi"     # free in B's seed
+
+
+def test_fallback_prepares_booking_when_model_only_answers(session, state, scripted_llm, read_log):
+    scripted_llm(agent=[CHECK_11, "Here are some free slots: 11:00 am, 11:30 am. Which one?"])
+    reply = react.run(Parsed([BOOK_11]), state, session)
+    assert reply.startswith("Please confirm:") and "Which one?" not in reply
+    assert state.pending["tool"] == "book_grooming"
+    assert state.pending["args"] == {"pet_id": "P001", "slot_id": SLOT_11, "service": "full_groom"}
+    assert any(l["event"] == "react_step" and l.get("source") == "fallback" for l in read_log())
+
+
+def test_fallback_not_used_when_requested_time_is_taken(session, state, scripted_llm):
+    scripted_llm(agent=[CHECK, "10:00 is taken. Free: 11:00 am, 11:30 am."])   # 10:00 taken
+    reply = react.run(Parsed([Intent("book", pet="Bruno", service="full_groom",
+                                     date="2026-12-21", time="10:00")]), state, session)
+    assert reply.startswith("10:00 is taken") and state.pending is None
+
+
+def test_fallback_not_used_for_other_goals(session, state, scripted_llm):
+    scripted_llm(agent=[CHECK_11, "Yes, 11:00 am is free."])
+    reply = react.run(Parsed([Intent("check_slots", service="full_groom", date="2026-12-21",
+                                     time="11:00")]), state, session)
+    assert reply == "Yes, 11:00 am is free." and state.pending is None
+
+
+def test_fallback_not_offered_again_after_booking_ran(session, state, scripted_llm):
+    scripted_llm(agent=[CHECK_11, "Free slots: 11:00 am. Want it?", "All set."])
+    react.run(Parsed([BOOK_11]), state, session)
+    reply = confirm.handle(state, "yes", session)           # write runs, loop resumes
+    assert state.pending is None and reply == "All set."
+    assert [r["tool"] for r in state.turn_results if r["status"] == "ok"][-1] == "book_grooming"
+
+
 # --- guard -------------------------------------------------------------------------------------
 
 def test_guard_blocks_false_booked(session, state, read_log):
