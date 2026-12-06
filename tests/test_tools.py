@@ -1,20 +1,17 @@
 """Unit tests for owner B: seed data, business rules, tools, schemas.
 
-`b_env` gives every test its own seeded DB with faults off and records log lines in memory
-(dummy logger until A's obs/logger.py is merged). test_gateway.py imports these fixtures.
+The seeded temp DB, temp log folder and CFG restore come from A's `app` fixture (conftest.py);
+`b_env` only turns faults off on top of it. test_gateway.py imports `b_env`.
 """
 from __future__ import annotations
 
-import copy
 import sqlite3
 from contextlib import closing
 
 import pytest
 
 from servicemate.config import CFG
-from servicemate.core.models import Session, SessionState
 from servicemate.db import connection, seed
-from servicemate.obs import logger
 from servicemate.tools import booking, catalog, gateway, rules, schemas
 from servicemate.tools.rules import BusinessRuleError
 
@@ -23,42 +20,12 @@ FREE_SLOT = "SL-2026-12-21-1400-Anu"
 
 
 @pytest.fixture(autouse=True)
-def b_env(tmp_path, monkeypatch):
-    """Seeded temp DB, faults off, no retry waits, in-memory log. Returns the log list."""
-    saved = copy.deepcopy(CFG)
-    CFG["app"]["db_path"] = str(tmp_path / "b_test.db")
+def b_env(app):
+    """Faults off, no retry waits, fresh fault state (CFG is restored by `app`). Returns None."""
     CFG["reliability"].update(fault_rate=0.0, retry_waits_s=[0, 0], fail_after_commit=False)
-    seed.reset()
     gateway.reset_faults()
-    lines: list[dict] = []
-    monkeypatch.setattr(logger, "tool", lambda session, tool, attempt, status, error=None, **kw:
-                        lines.append({"event": "tool", "tool": tool, "attempt": attempt,
-                                      "status": status, "error": error}))
-    monkeypatch.setattr(logger, "event", lambda session, name, **fields:
-                        lines.append({"event": name, **fields}))
-    yield lines
+    yield
     gateway.reset_faults()
-    CFG.clear()
-    CFG.update(saved)
-
-
-@pytest.fixture
-def tool_log(b_env):
-    """Return the in-memory log lines written during the test."""
-    return b_env
-
-
-@pytest.fixture
-def b_session() -> Session:
-    """Return a session for C001 (Asha, Bruno) on 2026-12-01 at 10:00."""
-    return Session(id="S-B", customer_id="C001", customer_name="Asha",
-                   date="2026-12-01", now=NOW, exp="test")
-
-
-@pytest.fixture
-def b_state() -> SessionState:
-    """Return a fresh SessionState."""
-    return SessionState()
 
 
 def _rows(sql: str, *params) -> list[sqlite3.Row]:
