@@ -1,2 +1,141 @@
-# Owner: A. Six multi-step cases, written in Stage 4.
-[]
+# Owner: A. Multi-step cases (Task 3b / 3c / 3d). Format: AGENTS.md section 8.
+# They rely on B's seed: C001 Asha with Bruno (large dog); Bruno has a bath on Fri 4 Dec 11:00
+# (B's seed ref); all 10:00 90-minute slots on 21 Dec are taken; C002 has two pets.
+# Extra keys used here (for run_eval / run_sessions, owners C / D):
+#   config:        {key: value} overrides applied for this case only (like --set)
+#   greeting_any:  words, one of which must appear in the greeting of that session
+
+- id: A-MULTI-01
+  category: multi_step
+  description: requested slot taken -> agent offers alternatives -> customer picks -> confirm
+  customer: C001
+  session_date: 2026-12-01
+  session_time: "10:00"
+  faults: off
+  turns:
+    - user: "Book a full groom for Bruno on Dec 21 at 10am"
+      expect:
+        intents: [book]
+        slots: {pet: Bruno, service: full_groom, date: 2026-12-21, time: "10:00"}
+        tools: [check_slots]
+        reply_any: ["11:30", "2:00", "4:00"]
+    - user: "2 pm works"
+      expect: {pending: book_grooming, reply_any: ["Please confirm"]}
+    - user: "yes"
+      expect: {tools: [book_grooming], reply_any: ["booked"]}
+  end_state:
+    bookings_added: 1
+
+- id: A-MULTI-02
+  category: multi_step
+  description: cancel then rebook in one message -> two confirmations, one per write
+  customer: C001
+  session_date: 2026-12-01
+  session_time: "10:00"
+  faults: off
+  turns:
+    - user: "Cancel Bruno's bath on Friday and book him a bath on Dec 12 at 3pm instead"
+      expect:
+        intents: [cancel, book]
+        tools: [get_my_bookings]
+        pending: cancel_booking
+        reply_any: ["Please confirm"]
+    - user: "yes"
+      expect:
+        tools: [cancel_booking, check_slots]
+        pending: book_grooming
+        reply_any: ["cancelled", "Please confirm"]
+    - user: "yes"
+      expect: {tools: [book_grooming], reply_any: ["booked"]}
+  end_state:
+    bookings_added: 1
+    bookings_cancelled: 1
+
+- id: A-MULTI-03
+  category: multi_step
+  description: missing date and time -> asked -> slot taken -> alternatives -> confirm
+  customer: C001
+  session_date: 2026-12-01
+  session_time: "10:00"
+  faults: off
+  turns:
+    - user: "I'd like to book a nail trim for Bruno"
+      expect:
+        intents: [book]
+        missing: [date, time]
+        tools: []
+        reply_any: ["date", "time"]
+    - user: "Dec 21 at 10am"
+      expect:
+        slots: {pet: Bruno, service: nail_trim, date: 2026-12-21, time: "10:00"}
+        tools: [check_slots]
+        reply_any: ["isn't", "not available", "taken", "free"]
+    - user: "the earliest one please"
+      expect: {pending: book_grooming, reply_any: ["Please confirm"]}
+    - user: "yes"
+      expect: {tools: [book_grooming], reply_any: ["booked"]}
+  end_state:
+    bookings_added: 1
+
+- id: A-MULTI-04
+  category: multi_step
+  description: two pets in one request -> two slot checks, two confirmations, two bookings
+  customer: C002
+  session_date: 2026-12-01
+  session_time: "10:00"
+  faults: off
+  turns:
+    - user: "Book a bath for both my pets on Dec 15 at 9am"
+      expect:
+        intents: [book, book]
+        tools_include: [check_slots]
+        pending: book_grooming
+        reply_any: ["Please confirm"]
+    - user: "yes"
+      expect:
+        tools_include: [book_grooming]
+        pending: book_grooming
+        reply_any: ["Please confirm"]
+    - user: "yes"
+      expect: {tools: [book_grooming], reply_any: ["booked"]}
+  end_state:
+    bookings_added: 2
+
+- id: A-MULTI-05
+  category: multi_step
+  description: loop limit -> stops honestly after agent.max_steps without changing anything
+  customer: C001
+  session_date: 2026-12-01
+  session_time: "10:00"
+  faults: off
+  config: {agent.max_steps: 1}
+  turns:
+    - user: "Book a full groom for Bruno on Dec 21 at 10am"
+      expect:
+        intents: [book]
+        pending: null
+        reply_any: ["Nothing has been changed"]
+  end_state:
+    bookings_added: 0
+
+- id: A-MULTI-06
+  category: returning_customer
+  description: restart while a booking waits for confirmation -> resumed -> yes -> booked once
+  customer: C001
+  faults: off
+  sessions:
+    - session_date: 2026-12-01
+      session_time: "10:00"
+      turns:
+        - user: "Book a full groom for Bruno on Dec 21 at 10am"
+          expect: {tools: [check_slots], reply_any: ["11:30", "2:00", "4:00"]}
+        - user: "2 pm works"
+          expect: {pending: book_grooming}
+    - session_date: 2026-12-02
+      session_time: "09:00"
+      greeting_any: ["Shall I confirm"]
+      turns:
+        - user: "yes"
+          expect: {tools: [book_grooming], reply_any: ["booked"]}
+  end_state:
+    bookings_added: 1
