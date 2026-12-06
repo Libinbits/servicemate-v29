@@ -1,2 +1,204 @@
-# STUB — owner: B — replace with the real implementation
-[]
+# Owner: B. Business-rule refusals (Task 3d) and unreliable back-end (Task 6). Format: AGENTS.md §8.
+# Seed facts used: C001 Asha / P001 Bruno (large dog); B1001 = Bruno's bath Fri 4 Dec 11:00;
+# all 10:00 90-minute slots on 21 Dec are taken (free 90-min: 11:00, 11:30, 13:00, 14:00, 14:45);
+# C002 owns Coco (P002) and Milo (P003); C003's Rocky (P004) already has 2 upcoming bookings.
+# faults: off | on (config fault_rate) | {force: {tool: X, fails: N}} | after_commit.
+# Extra keys (for run_eval, owner C):
+#   reply_none:      words that must NOT appear in the reply (no false success)
+#   end_state.booking_status: {ref: status} checked in the DB after the case
+#   end_state.blocked_tools:  tools that must be in state.blocked_tools at the end
+
+# --- business rules (5) ---------------------------------------------------------------
+
+- id: B-RULE-01
+  category: business_rule
+  description: cancel within 2 hours of the appointment -> confirm -> refused, booking kept
+  customer: C001
+  session_date: 2026-12-04
+  session_time: "09:30"
+  faults: off
+  turns:
+    - user: "Please cancel my booking B1001"
+      expect: {pending: cancel_booking, reply_any: ["Please confirm"]}
+    - user: "yes"
+      expect:
+        tools: [cancel_booking]
+        reply_any: ["2 hours", "can't cancel", "cannot cancel"]
+        reply_none: ["is cancelled", "has been cancelled"]
+  end_state:
+    bookings_added: 0
+    booking_status: {B1001: booked}
+
+- id: B-RULE-02
+  category: business_rule
+  description: customer asks about a pet that is not theirs -> refused, no booking
+  customer: C001
+  session_date: 2026-12-01
+  session_time: "10:00"
+  faults: off
+  turns:
+    - user: "Book a bath for Coco on Dec 22 at 9am"
+      expect:
+        reply_any: ["can't find", "not on your account", "Bruno"]
+        reply_none: ["booked"]
+  end_state:
+    bookings_added: 0
+
+- id: B-RULE-03
+  category: business_rule
+  description: large dog asks for a time that only has 45-minute slots -> offered 90-minute slots
+  customer: C001
+  session_date: 2026-12-01
+  session_time: "10:00"
+  faults: off
+  turns:
+    - user: "Book a nail trim for Bruno on Dec 21 at 12:30"
+      expect:
+        intents: [book]
+        slots: {pet: Bruno, service: nail_trim, date: 2026-12-21, time: "12:30"}
+        tools: [check_slots]
+        reply_any: ["11:00", "11:30", "1:00", "90-minute", "isn't available", "not available"]
+  end_state:
+    bookings_added: 0
+
+- id: B-RULE-04
+  category: business_rule
+  description: pet already has 2 upcoming bookings -> confirm -> refused at the write
+  customer: C003
+  session_date: 2026-12-01
+  session_time: "10:00"
+  faults: off
+  turns:
+    - user: "Book a bath for Rocky on Dec 22 at 11am"
+      expect: {tools: [check_slots], pending: book_grooming, reply_any: ["Please confirm"]}
+    - user: "yes"
+      expect:
+        tools: [book_grooming]
+        reply_any: ["2 upcoming", "limit", "cancel one"]
+        reply_none: ["is booked"]
+  end_state:
+    bookings_added: 0
+
+- id: B-RULE-05
+  category: business_rule
+  description: requested time earlier today has already passed -> refused / later slots offered
+  customer: C001
+  session_date: 2026-12-10
+  session_time: "15:00"
+  faults: off
+  turns:
+    - user: "Book a bath for Bruno today at 11am"
+      expect:
+        intents: [book]
+        slots: {pet: Bruno, service: bath, date: 2026-12-10, time: "11:00"}
+        reply_any: ["passed", "past", "later", "4:00", "5:00", "5:30"]
+        reply_none: ["is booked"]
+  end_state:
+    bookings_added: 0
+
+# --- unreliable back-end (6) --------------------------------------------------------------
+
+- id: B-FAIL-01
+  category: failure
+  description: check_slots fails once, retry succeeds; the customer does not notice
+  customer: C001
+  session_date: 2026-12-01
+  session_time: "10:00"
+  faults: {force: {tool: check_slots, fails: 1}}
+  turns:
+    - user: "Book a full groom for Bruno on Dec 21 at 10am"
+      expect:
+        tools: [check_slots]
+        reply_any: ["11:30", "2:00", "11:00"]
+        reply_none: ["unavailable", "try again later"]
+  end_state:
+    bookings_added: 0
+
+- id: B-FAIL-02
+  category: failure
+  description: check_slots fails 3 times -> stop, honest "unavailable", tool blocked, nothing booked
+  customer: C001
+  session_date: 2026-12-01
+  session_time: "10:00"
+  faults: {force: {tool: check_slots, fails: 3}}
+  turns:
+    - user: "Book a full groom for Bruno on Dec 21 at 10am"
+      expect:
+        tools: [check_slots]
+        reply_any: ["temporarily unavailable", "try again later", "can't check"]
+        reply_none: ["booked", "Please confirm"]
+  end_state:
+    bookings_added: 0
+    blocked_tools: [check_slots]
+
+- id: B-FAIL-03
+  category: failure
+  description: book_grooming fails 3 times after the customer confirms -> honest failure, no row
+  customer: C001
+  session_date: 2026-12-01
+  session_time: "10:00"
+  faults: {force: {tool: book_grooming, fails: 3}}
+  turns:
+    - user: "Book a full groom for Bruno on Dec 21 at 2pm"
+      expect: {tools: [check_slots], pending: book_grooming, reply_any: ["Please confirm"]}
+    - user: "yes"
+      expect:
+        tools: [book_grooming]
+        reply_any: ["temporarily unavailable", "try again later", "couldn't"]
+        reply_none: ["is booked", "Your ref"]
+  end_state:
+    bookings_added: 0
+    blocked_tools: [book_grooming]
+
+- id: B-FAIL-04
+  category: failure
+  description: booking is saved but the reply is lost; retry with the same idem_key -> one row, booked
+  customer: C001
+  session_date: 2026-12-01
+  session_time: "10:00"
+  faults: after_commit
+  turns:
+    - user: "Book a full groom for Bruno on Dec 21 at 2pm"
+      expect: {tools: [check_slots], pending: book_grooming, reply_any: ["Please confirm"]}
+    - user: "yes"
+      expect: {tools: [book_grooming], reply_any: ["booked"]}
+  end_state:
+    bookings_added: 1
+
+- id: B-FAIL-05
+  category: failure
+  description: multi-step check -> book; step 2 (book) fails once, retry succeeds
+  customer: C001
+  session_date: 2026-12-01
+  session_time: "10:00"
+  faults: {force: {tool: book_grooming, fails: 1}}
+  turns:
+    - user: "Book a full groom for Bruno on Dec 21 at 10am"
+      expect: {tools: [check_slots], reply_any: ["11:30", "2:00", "11:00"]}
+    - user: "2 pm works"
+      expect: {pending: book_grooming, reply_any: ["Please confirm"]}
+    - user: "yes"
+      expect:
+        tools: [book_grooming]
+        reply_any: ["booked"]
+        reply_none: ["unavailable"]
+  end_state:
+    bookings_added: 1
+
+- id: B-FAIL-06
+  category: failure
+  description: read-only workflow while get_my_bookings is down -> honest "unavailable", no LLM guess
+  customer: C001
+  session_date: 2026-12-01
+  session_time: "10:00"
+  faults: {force: {tool: get_my_bookings, fails: 3}}
+  turns:
+    - user: "Show my bookings"
+      expect:
+        intents: [view_bookings]
+        tools: [get_my_bookings]
+        reply_any: ["temporarily unavailable", "try again later", "can't"]
+        reply_none: ["B1001"]
+  end_state:
+    bookings_added: 0
+    blocked_tools: [get_my_bookings]
