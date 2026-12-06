@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import importlib
 import pkgutil
+import re
 from dataclasses import asdict
 from pathlib import Path
 
@@ -26,11 +27,28 @@ CHECK = ToolCall("check_slots", {"date": "2026-12-21", "service": "full_groom",
 SLOT = "SL-2026-12-21-1400-Anu"
 BOOK_CALL = ToolCall("book_grooming", {"pet_id": "P001", "slot_id": SLOT,
                                        "service": "full_groom"}, "c2")
-DONE = "Done! Bruno's full groom is booked for Mon 21 Dec at 2:00 pm. Your ref is B9999."
+DONE = "Done! Bruno's full groom is booked for Mon 21 Dec at 2:00 pm."   # no ref: B's DB assigns it
+REF = re.compile(r"\bB\d{4}\b")
 
 
 def parsed(*types: str, **fields) -> Parsed:
     return Parsed([Intent(t, **fields) for t in types])
+
+
+def booked_ref(state: SessionState) -> str:
+    """Return the booking_ref the real book_grooming returned in this turn."""
+    return next(r["data"]["booking_ref"] for r in state.turn_results
+                if r["tool"] == "book_grooming" and r["status"] == "ok")
+
+
+@pytest.fixture(autouse=True)
+def no_random_faults():
+    """Agent tests check agent logic: switch off B's random tool faults and retry waits.
+    Fault handling itself is tested in B's test_gateway.py (CFG is restored by conftest)."""
+    CFG["reliability"].update(fault_rate=0.0, retry_waits_s=[0, 0], fail_after_commit=False)
+    gateway.reset_faults()
+    yield
+    gateway.reset_faults()
 
 
 @pytest.fixture
@@ -178,7 +196,7 @@ def test_early_stop_after_real_write_reports_it(session, state, scripted_llm):
     scripted_llm(agent=[BOOK_CALL])          # model repeats the write after it ran
     state.scratchpad = []
     reply = confirm.handle(state, "yes", session)
-    assert "is booked" in reply and "B9999" in reply
+    assert "is booked" in reply and booked_ref(state) in reply
 
 
 # --- guard -------------------------------------------------------------------------------------
@@ -223,10 +241,12 @@ def test_full_booking_turns_and_log(session, state, scripted_llm, read_log):
     first = manager.handle_turn(session, state, "Book a full groom for Bruno on Dec 21 at 10am")
     assert first.startswith("Please confirm:")
     second = manager.handle_turn(session, state, "yes")
-    assert "booked" in second and state.pending is None and state.slots == {}
+    assert "booked" in second and state.pending is None
+    assert set(state.slots) <= {"pets"}          # task slots cleared; the pet list is kept
     log = read_log()
     assert sum(l["event"] == "llm" for l in log) == len(llm.calls) == 4
-    assert [l["tool"] for l in log if l["event"] == "tool"] == ["check_slots", "book_grooming"]
+    tools = [l["tool"] for l in log if l["event"] == "tool"]
+    assert tools[-2:] == ["check_slots", "book_grooming"] and tools.count("book_grooming") == 1
     assert all(l["cust"].startswith("h:") and "C001" not in str(l) for l in log)
     assert [l["turn"] for l in log if l["event"] == "turn"] == [1, 2]
 
@@ -236,7 +256,8 @@ def test_missing_details_are_asked_and_kept(session, state, scripted_llm):
                                      missing=["date", "time"])])
     reply = manager.handle_turn(session, state, "Book a nail trim for Bruno")
     assert reply == "Which date and time would you like?"
-    assert state.slots == {"pet": "Bruno", "service": "nail_trim"}
+    assert state.slots["pet"] == "Bruno" and state.slots["service"] == "nail_trim"
+    assert set(state.slots) <= {"pet", "service", "pets"}   # pets: list cached by the validator
 
 
 def test_out_of_scope_makes_no_tool_call(session, state, scripted_llm, gateway_spy):
@@ -329,7 +350,8 @@ def test_cli_fake_booking_end_to_end(monkeypatch, capsys):
     cli.main(["--fake", "--customer", "1", "--date", "2026-12-01"])
     out = capsys.readouterr().out
     name = catalog.get_customer("C001")["name"]
-    assert f"Hi {name}" in out and "Please confirm:" in out and "B9999" in out
+    assert f"Hi {name}" in out and "Please confirm:" in out
+    assert "booked" in out and REF.search(out)
 
 
 def test_cli_rejects_unknown_customer(capsys):
