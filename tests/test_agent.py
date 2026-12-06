@@ -238,6 +238,116 @@ def test_fallback_not_offered_again_after_booking_ran(session, state, scripted_l
     assert [r["tool"] for r in state.turn_results if r["status"] == "ok"][-1] == "book_grooming"
 
 
+# --- grounding: no booking answer without real slot data --------------------------------------
+
+def test_code_checks_slots_when_model_answers_from_memory(session, state, scripted_llm):
+    scripted_llm(agent=["We have 12:00 PM with Groomer Ravi (60 minutes)."])   # invented
+    reply = react.run(Parsed([Intent("book", pet="Bruno", service="full_groom", date="2026-12-21",
+                                     time="10:00")]), state, session)        # 10:00 is taken
+    assert "60 minutes" not in reply and "10:00 am isn't free" in reply and "11:00 am" in reply
+    assert [r["tool"] for r in state.turn_results][-1] == "check_slots" and state.pending is None
+
+
+def test_code_check_then_fallback_asks_to_confirm_free_time(session, state, scripted_llm):
+    scripted_llm(agent=["Sure, booking that now!"])
+    reply = react.run(Parsed([BOOK_11]), state, session)
+    assert reply.startswith("Please confirm:") and state.pending["args"]["slot_id"] == SLOT_11
+
+
+def test_invented_slot_id_is_rejected(session, state, scripted_llm, read_log):
+    fake = ToolCall("book_grooming", {"pet_id": "P001", "slot_id": "SL-2026-12-21-1600-Anu",
+                                      "service": "full_groom"}, "x")
+    scripted_llm(agent=[CHECK, fake])                       # 10:00 taken, model invents a slot
+    reply = react.run(Parsed([Intent("book", pet="Bruno", service="full_groom",
+                                     date="2026-12-21", time="10:00")]), state, session)
+    assert state.pending is None and "isn't free" in reply
+    assert any(l.get("status") == "rejected" for l in read_log() if l["event"] == "react_step")
+
+
+def test_code_rechecks_with_customers_time_when_model_left_it_out(session, state, scripted_llm):
+    no_time = ToolCall("check_slots", {"date": "2026-12-21", "service": "full_groom",
+                                       "pet_id": "P001"}, "nt")
+    fake = ToolCall("book_grooming", {"pet_id": "P001", "slot_id": "SL-2026-12-21-1600-Anu",
+                                      "service": "full_groom"}, "x")
+    scripted_llm(agent=[no_time, fake])                     # no time, then an invented slot
+    reply = react.run(Parsed([BOOK_11]), state, session)    # customer asked for 11:00 (free)
+    assert reply.startswith("Please confirm:") and state.pending["args"]["slot_id"] == SLOT_11
+    checks = [s["call"]["args"] for s in state.scratchpad if s["call"]["name"] == "check_slots"]
+    assert checks[-1]["time"] == "11:00"
+
+
+CANCEL_FRI = Intent("cancel", pet="Bruno", service="bath", date="2026-12-04")   # B1001 in seed
+CHECK_NAIL = ToolCall("check_slots", {"date": "2026-12-06", "service": "nail_trim",
+                                      "pet_id": "P001", "time": "16:00"}, "cn")
+
+
+def test_cancel_fallback_when_model_answers_cancel_with_slots(session, state, scripted_llm,
+                                                              read_log):
+    scripted_llm(agent=[CHECK_NAIL, "Free nail trim slots on Sunday: 4:00 pm."])
+    reply = react.run(Parsed([CANCEL_FRI, Intent("book", pet="Bruno", service="nail_trim",
+                                                 date="2026-12-06", time="16:00")]),
+                      state, session)
+    assert reply.startswith("Please confirm: cancel") and "Free nail trim" not in reply
+    assert state.pending["tool"] == "cancel_booking"
+    assert state.pending["args"] == {"booking_ref": "B1001"}
+    assert [g["type"] for g in state.goals] == ["cancel", "book"]     # booking still to do
+    assert any(l.get("tool") == "get_my_bookings" and l.get("source") == "code"
+               for l in read_log() if l["event"] == "react_step")
+
+
+def test_cancel_fallback_not_used_after_cancel_ran(session, state, scripted_llm):
+    scripted_llm(agent=["Sure, I can help with that.", "Done, it's cancelled."])
+    react.run(Parsed([CANCEL_FRI]), state, session)
+    reply = confirm.handle(state, "yes", session)             # cancel runs, loop resumes
+    assert reply == "Done, it's cancelled." and state.pending is None
+    assert [r["tool"] for r in state.turn_results if r["status"] == "ok"][-1] == "cancel_booking"
+
+
+def test_cancel_fallback_says_so_when_no_booking_matches(session, state, scripted_llm):
+    scripted_llm(agent=["It's cancelled!"])
+    reply = react.run(Parsed([Intent("cancel", pet="Bruno", date="2026-12-05")]), state, session)
+    assert state.pending is None and "couldn't find" in reply
+
+
+def test_bare_yes_with_nothing_pending(session, state, scripted_llm):
+    scripted_llm(parse=[parse_answer({"type": "out_of_scope"})])
+    assert manager.handle_turn(session, state, "yes") == templates.nothing_pending()
+
+
+def test_answer_to_missing_detail_keeps_each_asks_dates(session, state, scripted_llm):
+    first = parse_answer({"type": "cancel", "date": "2026-12-04"},
+                         {"type": "book", "service": "nail_trim", "date": "2026-12-06",
+                          "time": "16:00"}, missing=["pet"])
+    wrong = parse_answer({"type": "cancel", "pet": "Bruno", "date": "2026-12-01"},  # re-parse
+                         {"type": "book", "pet": "Bruno", "service": "nail_trim",   # moved dates
+                          "date": "2026-12-03", "time": "16:00"})
+    scripted_llm(parse=[first, wrong], agent=[ToolCall("get_my_bookings", {"status": "upcoming"}),
+                                              ToolCall("cancel_booking", {"booking_ref": "B1001"})])
+    assert manager.handle_turn(session, state, "cancel friday's bath and book a nail trim "
+                                               "sunday 4pm") == "Which pet is this for?"
+    manager.handle_turn(session, state, "Bruno")
+    assert [(g["type"], g["date"]) for g in state.goals] == [("cancel", "2026-12-04"),
+                                                              ("book", "2026-12-06")]
+
+
+def test_confirm_no_drops_the_whole_task(session, state):
+    _pending_booking(state)
+    state.goals = [{"type": "book"}]
+    confirm.handle(state, "no", session)
+    assert state.pending is None and state.goals == [] and state.scratchpad == []
+
+
+def test_guard_unknown_ref_in_success_claim_is_false_success(session, state):
+    reply = "Your bath for Bruno is booked, ref B1008."
+    assert guard.check(reply, state, session) == templates.nothing_changed()
+
+
+def test_guard_ignores_months_and_service_words(state):
+    state.slots["pets"] = [{"pet_id": "P001", "name": "Bruno"}]
+    ok = "Free slots for December: 11:00 am. Shall I hold one for Christmas or for Groomer Ravi?"
+    assert guard.check(ok, state) == ok
+
+
 # --- guard -------------------------------------------------------------------------------------
 
 def test_guard_blocks_false_booked(session, state, read_log):
@@ -253,7 +363,15 @@ def test_guard_allows_negated_claim(state):
 
 def test_guard_blocks_claim_when_write_failed(state):
     state.turn_results = [asdict(Result("unavailable", "book_grooming"))]
-    assert guard.check("Your booking is confirmed.", state) == templates.nothing_changed()
+    reply = guard.check("Your booking is confirmed.", state)
+    assert "confirmed" not in reply and reply.endswith(templates.nothing_changed())
+
+
+def test_guard_shows_refusal_reason_instead_of_invented_ref(state):
+    reason = "This pet already has 2 upcoming bookings."
+    state.turn_results = [asdict(Result("refused", "book_grooming", error=reason))]
+    reply = guard.check("Sorry, Bruno has too many bookings, see B1234.", state)
+    assert reason in reply and "B1234" not in reply and reply != guard.NOT_YOURS
 
 
 def test_guard_allows_real_success(state):
