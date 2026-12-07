@@ -1,5 +1,8 @@
 .venv/
 venv/
+virenv/
+env/
+**/site-packages/
 __pycache__/
 *.pyc
 .env
