@@ -4,6 +4,8 @@ load -> pending yes/no -> parse -> missing details -> route -> act -> guard -> f
 """
 from __future__ import annotations
 
+from dataclasses import asdict
+
 from servicemate.agent import baseline, confirm, guard, react, router, templates, workflows
 from servicemate.config import CFG
 from servicemate.core import state_store
@@ -31,6 +33,9 @@ def handle_turn(session: Session, state: SessionState, text: str) -> str:
             return _finish(session, state, text, reply, path="confirm")
 
     parsed = parse.parse(text, state, session)            # step 3
+    parsed = _merge_open_goals(state, parsed)
+    if confirm.yes_no(text) and all(i.type == "out_of_scope" for i in parsed.intents):
+        return _finish(session, state, text, templates.nothing_pending(), path="fallback")
     if parsed.fallback_question:
         return _finish(session, state, text, parsed.fallback_question, path="fallback")
     if not parsed.intents:
@@ -38,6 +43,7 @@ def handle_turn(session: Session, state: SessionState, text: str) -> str:
 
     _remember_slots(state, parsed)                        # step 4
     if parsed.missing:
+        state.goals = [asdict(i) for i in parsed.intents]   # keep each ask's own details
         return _finish(session, state, text, templates.ask_for(parsed.missing), path="ask")
 
     path = router.route(parsed)                           # step 5
@@ -45,6 +51,26 @@ def handle_turn(session: Session, state: SessionState, text: str) -> str:
     reply = _act(path, parsed, state, session)            # step 6
     state_store.save(session, state)
     return _finish(session, state, text, reply, path=path)
+
+
+def _merge_open_goals(state: SessionState, parsed: Parsed) -> Parsed:
+    """After we asked for missing details, keep what each ask already had.
+
+    state.goals holds the asks saved when we asked. If the new parse has the same asks (same
+    types, same order), every detail known before wins over the re-parse, so an answer like
+    "Bruno" cannot move a date from one ask to another. Otherwise the customer changed topic
+    and the saved asks are dropped. Returns the (possibly merged) Parsed.
+    """
+    open_goals, state.goals = state.goals, []
+    if not open_goals or [i.type for i in parsed.intents] != [g["type"] for g in open_goals]:
+        return parsed
+    for intent, old in zip(parsed.intents, open_goals):
+        for name in SLOT_FIELDS:
+            if old.get(name) is not None:
+                setattr(intent, name, old[name])
+    missing = [m for m in parsed.missing
+               if any(getattr(i, m, None) is None for i in parsed.intents)]
+    return Parsed(parsed.intents, missing, parsed.fallback_question)
 
 
 def _remember_slots(state: SessionState, parsed: Parsed) -> None:

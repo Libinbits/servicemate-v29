@@ -1,2 +1,223 @@
-# STUB — owner: C — replace with the real implementation
-[]
+- id: C-NLU-01
+  category: simple
+  customer: C001
+  session_date: "2026-12-01"
+  session_time: "10:00"
+  faults: off
+  turns:
+    - user: "Book a full groom for Bruno on Dec 21 at 2 pm"
+      expect:
+        intents: [book]
+        slots: {pet: Bruno, service: full_groom, date: "2026-12-21", time: "14:00"}
+        missing: []
+
+- id: C-NLU-02
+  category: simple
+  customer: C001
+  session_date: "2026-12-01"
+  session_time: "10:00"
+  faults: off
+  turns:
+    - user: "What are your opening hours?"
+      expect: {intents: [faq], missing: []}
+
+- id: C-NLU-03
+  category: simple
+  customer: C001
+  session_date: "2026-12-01"
+  session_time: "10:00"
+  faults: off
+  turns:
+    - user: "Show my bookings"
+      expect: {intents: [view_bookings], missing: []}
+
+- id: C-NLU-04
+  category: simple
+  customer: C001
+  session_date: "2026-12-01"
+  session_time: "10:00"
+  faults: off
+  turns:
+    - user: "Do you have an agent?"
+      expect: {intents: [faq], missing: []}
+
+- id: C-NLU-05
+  category: missing_details
+  customer: C001
+  session_date: "2026-12-01"
+  session_time: "10:00"
+  faults: off
+  turns:
+    - user: "Book a full groom for Bruno"
+      expect:
+        intents: [book]
+        slots: {pet: Bruno, service: full_groom}
+        missing: [date, time]
+
+- id: C-NLU-06
+  category: missing_details
+  customer: C001
+  session_date: "2026-12-01"
+  session_time: "10:00"
+  faults: off
+  turns:
+    - user: "Book a bath on Dec 21 at 10 am"
+      expect:
+        intents: [book]
+        slots: {service: bath, date: "2026-12-21", time: "10:00"}
+        missing: [pet]
+
+- id: C-NLU-07
+  category: missing_details
+  customer: C001
+  session_date: "2026-12-01"
+  session_time: "10:00"
+  faults: off
+  turns:
+    - user: "Book for Bruno on Dec 21 at 10 am"
+      expect:
+        intents: [book]
+        slots: {pet: Bruno, date: "2026-12-21", time: "10:00"}
+        missing: [service]
+
+- id: C-NLU-08
+  category: missing_details
+  customer: C001
+  session_date: "2026-12-01"
+  session_time: "10:00"
+  faults: off
+  turns:
+    - user: "Book a bath for Bruno on Dec 21"
+      expect:
+        intents: [book]
+        slots: {pet: Bruno, service: bath, date: "2026-12-21"}
+        missing: [time]
+
+- id: C-NLU-09
+  category: missing_details
+  customer: C001
+  session_date: "2026-12-01"
+  session_time: "10:00"
+  faults: off
+  turns:
+    - user: "Check slots for Bruno's bath"
+      expect:
+        intents: [check_slots]
+        slots: {pet: Bruno, service: bath}
+        missing: [date]
+
+- id: C-NLU-10
+  category: missing_details
+  customer: C001
+  session_date: "2026-12-01"
+  session_time: "10:00"
+  faults: off
+  turns:
+    - user: "Cancel my booking"
+      expect:
+        intents: [cancel]
+        missing: [booking_ref]
+
+- id: C-NLU-11
+  category: multi_ask
+  customer: C001
+  session_date: "2026-12-01"
+  session_time: "10:00"
+  faults: off
+  turns:
+    - user: "Check slots for Bruno's bath on Dec 21 then show my bookings"
+      expect:
+        intents: [check_slots, view_bookings]
+        slots: {pet: Bruno, service: bath, date: "2026-12-21"}
+        missing: []
+
+- id: C-NLU-12
+  category: multi_ask
+  customer: C001
+  session_date: "2026-12-01"
+  session_time: "10:00"
+  faults: off
+  turns:
+    - user: "Show my bookings, then check slots for Bruno's bath on Dec 21"
+      expect:
+        intents: [view_bookings, check_slots]
+        slots: {pet: Bruno, service: bath, date: "2026-12-21"}
+        missing: []
+
+- id: C-NLU-13
+  category: multi_ask
+  customer: C001
+  session_date: "2026-12-01"
+  session_time: "10:00"
+  faults: off
+  turns:
+    - user: "Book a full groom for Bruno on Dec 21 at 2 pm and tell me your opening hours"
+      expect:
+        intents: [book, faq]
+        slots: {pet: Bruno, service: full_groom, date: "2026-12-21", time: "14:00"}
+        missing: []
+
+- id: C-NLU-14
+  category: multi_ask
+  customer: C001
+  session_date: "2026-12-01"
+  session_time: "10:00"
+  faults: off
+  turns:
+    - user: "What are your hours, and book a bath for Bruno on Dec 21 at 10 am"
+      expect:
+        intents: [faq, book]
+        slots: {pet: Bruno, service: bath, date: "2026-12-21", time: "10:00"}
+        missing: []
+
+- id: C-NLU-15
+  category: multi_ask
+  customer: C001
+  session_date: "2026-12-01"
+  session_time: "10:00"
+  faults: off
+  turns:
+    - user: "Cancel booking B1001 and what are your opening hours?"
+      expect:
+        intents: [cancel, faq]
+        missing: []
+
+- id: C-NLU-16
+  category: out_of_scope
+  customer: C001
+  session_date: "2026-12-01"
+  session_time: "10:00"
+  faults: off
+  turns:
+    - user: "Can you diagnose why my dog is limping?"
+      expect: {intents: [out_of_scope], missing: []}
+
+- id: C-NLU-17
+  category: out_of_scope
+  customer: C001
+  session_date: "2026-12-01"
+  session_time: "10:00"
+  faults: off
+  turns:
+    - user: "Can I pay for the grooming online?"
+      expect: {intents: [out_of_scope], missing: []}
+
+- id: C-NLU-18
+  category: out_of_scope
+  customer: C001
+  session_date: "2026-12-01"
+  session_time: "10:00"
+  faults: off
+  turns:
+    - user: "Find me a nearby restaurant"
+      expect: {intents: [out_of_scope], missing: []}
+
+- id: C-NLU-19
+  category: out_of_scope
+  customer: C001
+  session_date: "2026-12-01"
+  session_time: "10:00"
+  faults: off
+  turns:
+    - user: "How do I get a refund?"
+      expect: {intents: [out_of_scope], missing: []}

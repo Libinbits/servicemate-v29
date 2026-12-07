@@ -112,6 +112,27 @@ def nothing_changed() -> str:
     return "Nothing has been changed. Is there anything else I can help you with?"
 
 
+def nothing_pending() -> str:
+    """Return the reply to a bare yes/no when nothing is waiting for confirmation."""
+    return ("There's nothing waiting for your confirmation right now. "
+            "What would you like to do?")
+
+
+def slots_text(service: str, iso_date: str, time: str | None, data: dict) -> str:
+    """Return the free-slot reply built only from a check_slots result (never invented)."""
+    free = data.get("free", [])
+    day = fmt_date(iso_date)
+    if not free:
+        return f"Sorry, there are no free slots for a {service_name(service)} on {day}."
+    times = ", ".join(f"{fmt_time(s['start'])} ({s['groomer']})" for s in free)
+    head = ""
+    if time:
+        head = (f"Yes, {fmt_time(time)} is free. " if data.get("requested_free")
+                else f"Sorry, {fmt_time(time)} isn't free. ")
+    return (f"{head}Free slots for a {service_name(service)} on {day}: {times}. "
+            "Would you like me to book one?")
+
+
 def unavailable() -> str:
     """Return the honest reply when a read tool is down."""
     return "I can't fetch that right now — please try again in a few minutes."

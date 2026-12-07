@@ -4,6 +4,13 @@ The LLM only proposes a tool call; this module decides what happens:
 - read tools run through the gateway and the observation goes into state.scratchpad;
 - write tools are never run here: they are saved as a Pending and the customer is asked
   to confirm (agent/confirm.py runs them after a yes);
+- fallback: if the goal is a booking, check_slots says the requested time is free and the
+  model only answers with text, code prepares the book_grooming Pending itself; if the goal
+  is a cancel and the model answers with text, code looks the booking up and prepares the
+  cancel_booking Pending (or says honestly why it can't);
+- grounding: a booking / slot goal is never answered without check_slots: if the model
+  skipped it, code runs it and the reply is built from the result, not the model's text;
+  a book_grooming with a slot_id that check_slots never offered is rejected;
 - the loop stops on a repeated identical call or after agent.max_steps steps.
 State is saved after every step so a restart can continue.
 """
@@ -12,10 +19,11 @@ from __future__ import annotations
 from dataclasses import asdict
 from uuid import uuid4
 
-from servicemate.agent import templates
+from servicemate.agent import templates, workflows
 from servicemate.config import CFG
 from servicemate.core import state_store
-from servicemate.core.models import Intent, Parsed, Pending, Session, SessionState, ToolCall
+from servicemate.core.models import (Intent, Parsed, Pending, Result, Session, SessionState,
+                                     ToolCall)
 from servicemate.llm import client
 from servicemate.memory import budget, usual
 from servicemate.obs import logger
@@ -39,30 +47,47 @@ def run(parsed: Parsed, state: SessionState, session: Session) -> str:
         messages = budget.build("agent", state, session)
         resp = client.chat(messages, kind="agent", session=session,
                            tools=schemas.for_llm(exclude=state.blocked_tools))
-        call = resp.tool_call
+        call, text = resp.tool_call, resp.text
+        if call is not None and _repeats_previous(call, state):     # stop rule
+            logger.event(session, "react_stop", step=step, reason="repeated_call", tool=call.name)
+            _task_done(state)
+            return " ".join([*replies, _stopped(state)])
+        if call is not None and call.name == "book_grooming" and not _slot_offered(call.args, state):
+            logger.event(session, "react_step", step=step, tool=call.name, status="rejected",
+                         reason="slot_not_from_check_slots")
+            call, text = None, None                        # handled below from real data
 
         if call is None:                                   # the model answered a goal
+            pending, honest = _cancel_fallback(state, session, step)
+            checked = None
+            if pending is None and honest is None:
+                checked = _check_slots_from_code(state, session, step)
+                pending = _booking_fallback(state)
+            if pending:                                    # model forgot the write: code prepares it
+                state.pending = asdict(pending)
+                logger.event(session, "react_step", step=step, tool=pending.tool,
+                             status="pending", source="fallback")
+                state_store.save(session, state)
+                return " ".join([*replies, templates.confirm_question(pending)])
+            if honest:                                     # cancel could not be prepared: say why
+                text = honest
+            elif checked is not None or not text:          # model text is unverified: use the data
+                text = _slots_answer(state, checked) or text
             logger.event(session, "react_step", step=step, action="answer")
-            if resp.text:
-                replies.append(resp.text.strip())
+            if text:
+                replies.append(text.strip())
             if state.goals:
                 state.goals.pop(0)
             if state.goals:
                 state_store.save(session, state)
                 continue
+            done = _stopped(state) if not replies else ""   # empty answer: report real writes
             _task_done(state)
             state_store.save(session, state)
-            return " ".join(replies) or templates.nothing_changed()
-
-        if _repeats_previous(call, state):                 # stop rule
-            logger.event(session, "react_stop", step=step, reason="repeated_call", tool=call.name)
-            _task_done(state)
-            return " ".join([*replies, _stopped(state)])
+            return " ".join(replies) or done
 
         if call.name in WRITE_TOOLS:                       # pause: ask before any change
-            pending = Pending(kind="tool", tool=call.name, args=call.args,
-                              idem_key=uuid4().hex,
-                              summary=templates.describe_write(call.name, call.args, state))
+            pending = _new_pending(call.name, call.args, state)
             state.pending = asdict(pending)
             logger.event(session, "react_step", step=step, tool=call.name, status="pending")
             state_store.save(session, state)
@@ -88,6 +113,172 @@ def _stopped(state: SessionState) -> str:
     if done:
         return " ".join(templates.write_done(r) for r in done)
     return templates.nothing_changed()
+
+
+def _new_pending(tool: str, args: dict, state: SessionState) -> Pending:
+    """Return a Pending write with a fresh idempotency key and a customer-readable summary."""
+    return Pending(kind="tool", tool=tool, args=args, idem_key=uuid4().hex,
+                   summary=templates.describe_write(tool, args, state))
+
+
+def _booking_fallback(state: SessionState) -> Pending | None:
+    """Return a book_grooming Pending when the model answered with text although the
+    current goal is a booking and this task's latest check_slots says the requested time
+    is free; otherwise None. Nothing is written: the customer still has to say yes.
+
+    Skipped once a book_grooming has run for this task (after the latest check_slots), so a
+    confirmed or refused booking is never offered again."""
+    goal = state.goals[0] if state.goals else None
+    if not goal or goal.get("type") not in ("book", "book_usual"):
+        return None
+    for step in reversed(state.scratchpad):
+        name, args, result = step["call"]["name"], step["call"]["args"], step["result"]
+        if name == "book_grooming":
+            return None
+        if name != "check_slots":
+            continue
+        if result["status"] != "ok" or not (result.get("data") or {}).get("requested_free"):
+            return None
+        if not _matches_goal(args, goal, state):
+            return None
+        slot = next((s for s in result["data"].get("free", []) if s["start"] == args.get("time")),
+                    None)
+        if slot is None:
+            return None
+        return _new_pending("book_grooming", {"pet_id": args["pet_id"], "slot_id": slot["slot_id"],
+                                              "service": args["service"]}, state)
+    return None
+
+
+def _cancel_fallback(state: SessionState, session: Session,
+                     step: int) -> tuple[Pending | None, str | None]:
+    """When the model answered a cancel goal with text instead of proposing cancel_booking,
+    look the booking up (get_my_bookings from code, unless this task already has it) and return
+    (cancel_booking Pending, None) for exactly one match, or (None, honest reply) otherwise.
+    Returns (None, None) when not needed: the goal is not a cancel, or cancel_booking already ran.
+    Nothing is written: the customer still has to say yes."""
+    goal = state.goals[0] if state.goals else None
+    if not goal or goal.get("type") != "cancel":
+        return None, None
+    if any(s["call"]["name"] == "cancel_booking" for s in state.scratchpad):
+        return None, None                                  # the write ran: the model's answer stands
+    seen = next((s["result"] for s in reversed(state.scratchpad)
+                 if s["call"]["name"] == "get_my_bookings" and s["result"]["status"] == "ok"), None)
+    if seen is None:
+        args = {"status": "upcoming"}
+        result = gateway.call("get_my_bookings", args, session, state)
+        state.scratchpad.append({"thought": "", "call": {"name": "get_my_bookings", "args": args,
+                                                         "call_id": f"code_{step}"},
+                                 "result": asdict(result)})
+        state.turn_results.append(asdict(result))
+        logger.event(session, "react_step", step=step, tool="get_my_bookings",
+                     status=result.status, source="code")
+        if result.status != "ok":
+            return None, workflows.not_ok_reply(result)
+        seen = asdict(result)
+    match = _matching_bookings(seen.get("data") or [], goal)
+    if len(match) == 1:
+        return _new_pending("cancel_booking", {"booking_ref": match[0]["booking_ref"]}, state), None
+    if not match:
+        return None, "I couldn't find an upcoming booking that matches, so nothing was cancelled."
+    options = "; ".join(f"{b['booking_ref']} ({templates.service_name(b.get('service'))}, "
+                        f"{templates.fmt_date(b['date'])})" for b in match)
+    return None, f"Which booking would you like to cancel: {options}?"
+
+
+def _matching_bookings(bookings: list[dict], goal: dict) -> list[dict]:
+    """Return the not-cancelled bookings that fit the cancel goal: by ref if given, else by
+    date and pet; the service only narrows the list when more than one is left."""
+    live = [b for b in bookings if b.get("status") != "cancelled"]
+    if goal.get("booking_ref"):
+        return [b for b in live if b["booking_ref"] == goal["booking_ref"]]
+    if goal.get("date"):
+        live = [b for b in live if b.get("date") == goal["date"]]
+    if goal.get("pet"):
+        live = [b for b in live if (b.get("pet") or "").casefold() == goal["pet"].casefold()]
+    if len(live) > 1 and goal.get("service"):
+        same = [b for b in live if b.get("service") == goal["service"]]
+        live = same or live
+    return live
+
+
+SLOT_GOALS = {"book", "book_usual", "check_slots"}
+
+
+def _check_slots_from_code(state: SessionState, session: Session, step: int) -> Result | None:
+    """Run check_slots from code with the goal's exact details (date, service, pet, time) when
+    the model answered a booking / slot goal without such a check in this task: it never
+    checked, checked another date, or left out the customer's time. Returns the Result, or
+    None if not needed (already checked / already booked) or not possible (details missing)."""
+    goal = state.goals[0] if state.goals else None
+    if not goal or goal.get("type") not in SLOT_GOALS:
+        return None
+    if not (goal.get("service") and goal.get("date")):
+        return None
+    cached = _cached_pet_id(goal, state)
+    if any(s["call"]["name"] == "book_grooming"
+           and (cached is None or s["call"]["args"].get("pet_id") == cached)
+           for s in state.scratchpad):
+        return None                                        # this pet's booking already ran
+    if any(s["call"]["name"] == "check_slots" and _matches_goal(s["call"]["args"], goal, state)
+           for s in state.scratchpad):
+        return None                                        # the right check already exists
+    pet_id = cached or workflows.find_pet_id(goal.get("pet"), state, session)
+    if not isinstance(pet_id, str):
+        return None
+    args = {"date": goal["date"], "service": goal["service"], "pet_id": pet_id}
+    if goal.get("time"):
+        args["time"] = goal["time"]
+    result = gateway.call("check_slots", args, session, state)
+    state.scratchpad.append({"thought": "", "call": {"name": "check_slots", "args": args,
+                                                     "call_id": f"code_{step}"},
+                             "result": asdict(result)})
+    state.turn_results.append(asdict(result))
+    logger.event(session, "react_step", step=step, tool="check_slots", status=result.status,
+                 source="code")
+    return result
+
+
+def _cached_pet_id(goal: dict, state: SessionState) -> str | None:
+    """Return the goal pet's id from the cached pet list (no tool call), or None if unknown."""
+    pets = state.slots.get("pets") or []
+    if not goal.get("pet"):
+        return pets[0]["pet_id"] if len(pets) == 1 else None
+    return next((p["pet_id"] for p in pets if p["name"].casefold() == goal["pet"].casefold()),
+                None)
+
+
+def _slots_answer(state: SessionState, checked: Result | None) -> str | None:
+    """Return a reply built from this task's latest check_slots result, or None if there is none."""
+    if checked is not None and checked.status != "ok":
+        return workflows.not_ok_reply(checked)
+    for step in reversed(state.scratchpad):
+        if step["call"]["name"] == "check_slots" and step["result"]["status"] == "ok":
+            args = step["call"]["args"]
+            return templates.slots_text(args["service"], args["date"], args.get("time"),
+                                        step["result"]["data"])
+    return None
+
+
+def _slot_offered(args: dict, state: SessionState) -> bool:
+    """Return True if the slot_id was returned as free by a check_slots in this task."""
+    return any(step["call"]["name"] == "check_slots" and step["result"]["status"] == "ok"
+               and any(s["slot_id"] == args.get("slot_id")
+                       for s in (step["result"].get("data") or {}).get("free", []))
+               for step in state.scratchpad)
+
+
+def _matches_goal(args: dict, goal: dict, state: SessionState) -> bool:
+    """Return True if the checked date, time, service and pet are the ones the goal asks for."""
+    for key in ("date", "time", "service"):             # a missing time counts as different
+        if goal.get(key) and args.get(key) != goal[key]:
+            return False
+    if not args.get("pet_id"):
+        return False
+    pets = state.slots.get("pets") or []
+    pet_id = next((p["pet_id"] for p in pets
+                   if goal.get("pet") and p["name"].casefold() == goal["pet"].casefold()), None)
+    return pet_id is None or pet_id == args["pet_id"]
 
 
 def _repeats_previous(call: ToolCall, state: SessionState) -> bool:
