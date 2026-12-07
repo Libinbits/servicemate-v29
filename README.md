@@ -11,9 +11,9 @@ change), survives an unreliable back-end, and remembers customers across visits.
 | Member | BITS ID | Owns |
 | --- | --- | --- |
 | A — Libin Luvis (lead) | 2025aa05106 | Agent core: CLI, state, router, ReAct loop, confirmation, guard, logger |
-| B — Abhijith Sajeev | Tools, gateway (faults, retry, idempotency), database |
-| C — Grace Kurian | `<id>` | LLM client, prompts, parsing + validation, evaluation, cost |
-| D — Sreeja K | `<id>` | Memory (short + long term), privacy, token budget, "book my usual" |
+| B — Abhijith Sajeev | 2025aa05597 | Tools, gateway (faults, retry, idempotency), database |
+| C — Grace Kurian | 2025aa05412 | LLM client, prompts, parsing + validation, evaluation, cost |
+| D — Sreeja K | 2025aa05794 | Memory (short + long term), privacy, token budget, "book my usual" |
 
 **Contributors and AI assistants: read `AGENTS.md` first**, then your task file in
 `docs/tasks/`.
