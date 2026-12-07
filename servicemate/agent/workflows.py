@@ -89,14 +89,4 @@ def _slots(intent: Intent, state: SessionState, session: Session) -> str:
     result = call_tool("check_slots", args, state, session)
     if result.status != "ok":
         return not_ok_reply(result)
-    free = result.data.get("free", [])
-    day = t.fmt_date(intent.date)
-    if not free:
-        return f"Sorry, there are no free slots for a {t.service_name(intent.service)} on {day}."
-    times = ", ".join(f"{t.fmt_time(s['start'])} ({s['groomer']})" for s in free)
-    head = ""
-    if intent.time:
-        head = (f"Yes, {t.fmt_time(intent.time)} is free. " if result.data.get("requested_free")
-                else f"Sorry, {t.fmt_time(intent.time)} isn't free. ")
-    return (f"{head}Free slots for a {t.service_name(intent.service)} on {day}: {times}. "
-            "Would you like me to book one?")
+    return t.slots_text(intent.service, intent.date, intent.time, result.data)

@@ -51,12 +51,10 @@ def handle(state: SessionState, text: str, session: Session) -> str | None:
     answer = yes_no(text)
     logger.event(session, "confirm", answer=answer or "other", kind=pending.kind,
                  tool=pending.tool)
-    if answer is None:
+    if answer in (None, "no"):                 # drop the action and the task it belonged to
         state.pending = None
-        return None
-    if answer == "no":
-        state.pending = None
-        return templates.nothing_changed()
+        state.goals, state.scratchpad = [], []
+        return None if answer is None else templates.nothing_changed()
     if pending.kind == "save_memory":
         long_term.save(session.customer_id, pending.facts or [], session)
         state.pending = None
