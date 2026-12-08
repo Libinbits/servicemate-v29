@@ -1,2 +1,46 @@
-# STUB — owner: D — replace with the real implementation
-[]
+- id: D-MEMORY-01
+  category: returning_customer
+  customer: C001
+  sessions:
+    - session_date: "2026-12-01"
+      session_time: "10:00"
+      turns:
+        - "I prefer Anu and morning slots"
+        - "yes"
+    - session_date: "2026-12-08"
+      session_time: "10:00"
+      turns:
+        - "Book my usual"
+    - session_date: "2026-12-15"
+      session_time: "10:00"
+      turns:
+        - "Please change my groomer preference to Ravi"
+        - "yes"
+    - session_date: "2026-12-22"
+      session_time: "10:00"
+      turns:
+        - "Forget my groomer preference"
+        - "What do you remember about me?"
+  memory_absent:
+    - groomer_pref
+
+- id: D-MEMORY-02
+  category: returning_customer
+  customer: C001
+  sessions:
+    - session_date: "2026-12-01"
+      turns:
+        - "I prefer Ravi"
+        - "no"
+  memory_absent:
+    - groomer_pref
+
+- id: D-MEMORY-03
+  category: returning_customer
+  customer: C002
+  sessions:
+    - session_date: "2026-12-01"
+      turns:
+        - "What do you remember about me?"
+  memory_absent:
+    - groomer_pref
