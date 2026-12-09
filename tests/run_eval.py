@@ -281,7 +281,7 @@ def _run_case(case: dict, fault_baseline: dict, experiment: str) -> list[dict]:
     last_state = None
     turn_number = 0
     for session_number, session_spec in enumerate(session_specs, start=1):
-        session_date = session_spec["session_date"]
+        session_date = str(session_spec["session_date"])
         session_time = session_spec.get("session_time", "10:00")
         session = Session(
             id=f"EVAL-{case['id']}-{session_number}",
