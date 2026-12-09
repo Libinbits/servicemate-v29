@@ -76,9 +76,14 @@ def _pets_from_scratchpad(state: SessionState) -> list[dict]:
     return []
 
 
+# nlu/parse.py (C) adds its own rendered prompt for these kinds; adding the template here too
+# sent the parse prompt twice and ignored prompts.few_shot=false.
+C_RENDERS_PROMPT = {"parse", "repair"}
+
+
 def build(kind: str, state: SessionState, session: Session, text: str | None = None) -> list[dict]:
     """Fill the prompt template and return messages within the configured token limit."""
-    template = _prompt_template(kind)
+    template = "" if kind in C_RENDERS_PROMPT else _prompt_template(kind)
     pets = _pets_from_scratchpad(state)
     pending = (state.pending or {}).get("summary") if state.pending else None
 
