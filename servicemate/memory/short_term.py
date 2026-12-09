@@ -10,20 +10,13 @@ from servicemate.llm import client
 
 
 def add_turn(state: SessionState, user: str, assistant: str) -> None:
-    """Append one user/assistant turn and refresh a summary every four turns."""
+    """Append one user/assistant turn to the history.
+
+    state.summary is only set by refresh_summary (a real LLM summary). Copying the raw
+    messages into it duplicated the history in every prompt, and the parser then read old,
+    finished requests ("book a bath for bruno … 11:00am") as new ones."""
     state.history.append({"role": "user", "content": user})
     state.history.append({"role": "assistant", "content": assistant})
-
-    turns = len(state.history) // 2
-    if turns > 0 and turns % 4 == 0:
-        latest = state.history[-8:]
-        local_summary = " ".join(
-            str(turn.get("content", "")).strip()
-            for turn in latest
-            if turn.get("content")
-        )
-        if local_summary:
-            state.summary = local_summary
 
 
 def render(state: SessionState) -> list[dict]:

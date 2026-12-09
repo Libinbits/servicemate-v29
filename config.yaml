@@ -54,6 +54,7 @@ budget:                          # Task 4e
 memory:                          # Task 4b / 4c
   short_term: window             # or summary
   window_turns: 6
+  parse_window_turns: 2          # turns the parser sees (older requests are done)
   ranking: relevance_recency     # or recency
 
 rules:

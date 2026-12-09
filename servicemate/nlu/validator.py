@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import json
 from datetime import date, time
+from typing import Any
 
 from pydantic import BaseModel, ConfigDict, Field, ValidationError, field_validator
 
@@ -40,7 +41,9 @@ class _ParsedOutput(BaseModel):
     model_config = ConfigDict(extra="forbid", str_strip_whitespace=True)
 
     intents: list[_IntentOutput]
-    missing: list[str] = Field(default_factory=list)
+    # Ignored: missing details are computed in code (_missing_for). Small models sometimes write
+    # objects here ({"intent": "cancel", "field": "pet"}); that must not reject a good parse.
+    missing: Any = None
     fallback_question: str | None = None
 
 
