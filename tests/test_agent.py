@@ -187,7 +187,8 @@ def test_loop_queues_goals_and_pauses_on_second(session, state, scripted_llm):
                         ToolCall("cancel_booking", {"booking_ref": "B1001"})])
     reply = react.run(Parsed([Intent("view_bookings"), Intent("cancel", booking_ref="B1001")]),
                       state, session)
-    assert reply.startswith("You have a bath") and "Please confirm: cancel the bath" in reply
+    assert reply.startswith("Your upcoming bookings:\n- B1001") and "You have a bath" not in reply
+    assert "Please confirm: cancel the bath" in reply                 # view answered from real data
     assert [g["type"] for g in state.goals] == ["cancel"]
 
 
@@ -245,7 +246,23 @@ def test_code_checks_slots_when_model_answers_from_memory(session, state, script
     reply = react.run(Parsed([Intent("book", pet="Bruno", service="full_groom", date="2026-12-21",
                                      time="10:00")]), state, session)        # 10:00 is taken
     assert "60 minutes" not in reply and "10:00 am isn't free" in reply and "11:00 am" in reply
-    assert [r["tool"] for r in state.turn_results][-1] == "check_slots" and state.pending is None
+    tools = [r["tool"] for r in state.turn_results]          # + a lookup: is it Bruno's own?
+    assert "check_slots" in tools and tools[-1] == "get_my_bookings" and state.pending is None
+
+
+def test_view_bookings_goal_is_answered_from_real_bookings(session, state, scripted_llm):
+    scripted_llm(agent=["Sorry, 11:00 am isn't free. Free slots: 11:30 am."])   # model's off-topic text
+    reply = react.run(Parsed([Intent("view_bookings")]), state, session)
+    assert reply.startswith("Your upcoming bookings:") and "B1001" in reply
+    assert "isn't free" not in reply
+
+
+def test_booking_the_pet_already_has_is_reported_not_offered(session, state, scripted_llm):
+    scripted_llm(agent=["That time is taken, try 11:30 am."])
+    reply = react.run(Parsed([Intent("book", pet="Bruno", service="bath", date="2026-12-04",
+                                     time="11:00")]), state, session)   # B1001 in B's seed
+    assert reply == "Bruno already has a bath booked on Fri 4 Dec at 11:00 am with Ravi (B1001)."
+    assert state.pending is None
 
 
 def test_code_check_then_fallback_asks_to_confirm_free_time(session, state, scripted_llm):

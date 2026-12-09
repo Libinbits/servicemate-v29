@@ -47,6 +47,9 @@ def _token_count(messages: list[dict]) -> int:
     return total
 
 
+C_RENDERS_PROMPT = {"parse", "repair"}     # kinds whose prompt nlu/parse.py adds itself
+
+
 def _prompt_template(kind: str) -> str:
     if kind in {"parse", "repair", "agent", "extract", "summary"}:
         filename = CFG["prompts"].get(kind)
@@ -76,13 +79,10 @@ def _pets_from_scratchpad(state: SessionState) -> list[dict]:
     return []
 
 
-# nlu/parse.py (C) adds its own rendered prompt for these kinds; adding the template here too
-# sent the parse prompt twice and ignored prompts.few_shot=false.
-C_RENDERS_PROMPT = {"parse", "repair"}
-
-
 def build(kind: str, state: SessionState, session: Session, text: str | None = None) -> list[dict]:
     """Fill the prompt template and return messages within the configured token limit."""
+    # parse / repair: nlu/parse.py adds its own rendered prompt (with the few-shot switch) on top,
+    # so only the session context goes here; loading the file too would send the prompt twice.
     template = "" if kind in C_RENDERS_PROMPT else _prompt_template(kind)
     pets = _pets_from_scratchpad(state)
     pending = (state.pending or {}).get("summary") if state.pending else None
@@ -103,8 +103,11 @@ def build(kind: str, state: SessionState, session: Session, text: str | None = N
     if facts:
         memory_messages.append({"role": "system", "content": "Long-term facts: " + json.dumps(facts, ensure_ascii=False)})
 
+    history = short_term.render(state)
+    if kind in C_RENDERS_PROMPT:          # parser: only the last turns, to answer a question
+        history = history[-2 * int(CFG["memory"].get("parse_window_turns", 2)):]
     messages = [system_message]
-    messages.extend(short_term.render(state))
+    messages.extend(history)
     messages.extend(memory_messages)
 
     tools = _scratchpad_messages(state) if kind == "agent" else []

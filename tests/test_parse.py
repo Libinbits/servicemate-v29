@@ -67,6 +67,23 @@ def test_validator_preserves_intent_order_and_recomputes_missing():
     assert parsed.missing == ["date", "time"]
 
 
+def test_validator_ignores_malformed_model_missing():
+    """A good parse is kept even if the model writes objects in "missing" (code recomputes it)."""
+    state = SessionState(slots={"pets": [{"name": "Bruno"}]})
+    raw = json.dumps({
+        "intents": [
+            {"type": "cancel", "pet": "Bruno", "service": "bath", "date": "2026-12-04"},
+            {"type": "book", "pet": "Bruno", "service": "nail_trim", "date": "2026-12-06",
+             "time": "16:00"},
+        ],
+        "missing": [{"intent": "cancel", "field": "time"}, {"intent": "book", "field": None}],
+    })
+    parsed, errors = validate(raw, state, _session())
+    assert errors == []
+    assert [intent.type for intent in parsed.intents] == ["cancel", "book"]
+    assert parsed.missing == []
+
+
 def test_parse_repairs_invalid_json_then_falls_back(monkeypatch):
     """Try one repair after invalid JSON and return a fallback if it also fails."""
     responses = iter([

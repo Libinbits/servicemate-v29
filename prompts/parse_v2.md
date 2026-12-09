@@ -25,6 +25,10 @@ Return JSON only, with this exact top-level shape:
 }
 
 Rules:
+- Extract intents only from the customer's latest message. Earlier conversation is context
+  only: use it to fill in details the latest message refers to or answers (for example a date
+  or time given in reply to a question), but never repeat a request that was already handled.
+  "show my bookings" after a booking is only view_bookings.
 - Emit one intent for each distinct ask, in the same order as the customer's asks.
 - Supported intents are grooming bookings, booking cancellation or lookup, slot checks, centre
   FAQs, customer preferences, and memory recall. Use out_of_scope for veterinary or other

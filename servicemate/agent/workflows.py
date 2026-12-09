@@ -50,11 +50,17 @@ def _bookings(state: SessionState, session: Session) -> str:
     result = call_tool("get_my_bookings", {"status": "upcoming"}, state, session)
     if result.status != "ok":
         return not_ok_reply(result)
-    if not result.data:
+    return bookings_text(result.data)
+
+
+def bookings_text(bookings: list[dict]) -> str:
+    """Return the customer's upcoming (not cancelled) bookings as a short list."""
+    live = [b for b in bookings or [] if b.get("status") != "cancelled"]
+    if not live:
         return "You have no upcoming bookings."
     lines = [f"- {b['booking_ref']}: {t.service_name(b['service'])} for {b['pet']}, "
              f"{t.fmt_date(b['date'])} at {t.fmt_time(b['start'])} with {b['groomer']}"
-             for b in result.data]
+             for b in live]
     return "Your upcoming bookings:\n" + "\n".join(lines)
 
 
