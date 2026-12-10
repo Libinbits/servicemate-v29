@@ -49,24 +49,65 @@ confirmation.
 
 ## Tests and experiments
 
+The commands below are for macOS/Linux (bash or zsh), where `\` at the end of a line
+continues the command on the next line. On Windows, put each command on one line, or use
+`^` (Command Prompt) or `` ` `` (PowerShell) instead of `\`.
+
 ```bash
 pytest -q                                               # unit tests
+```
 
-# evaluation over the frozen test cases (writes results/<dir>/<exp>.csv)
+### Experiments (development)
+
+`run_eval` writes `logs/dev/<exp>.jsonl` and `results/dev/<exp>.csv` (both git-ignored).
+Use `--only <file>.yaml` to run a single case file.
+
+```bash
 python -m tests.run_eval --cases tests/cases --model A --exp promptv2_fewshot
 python -m tests.run_eval --cases tests/cases --model A --exp promptv1 --set prompts.parse=parse_v1.md
 python -m tests.run_eval --cases tests/cases --model B --exp modelB
 
-# returning customer across 4 dates (fresh program start per date)
+# returning customer across 4 dates (fresh program start per date); prints the pass count
 python -m tests.run_sessions --cases tests/cases/d_memory.yaml --model A
-
-# numbers for the report, computed from the log
-python scripts/report_numbers.py logs/final/run.jsonl
-python scripts/cost_estimate.py logs/final/run.jsonl
 ```
 
-Final run (Monday): add `--set app.log_dir=logs/final --set app.results_dir=results/final --exp final`.
-`logs/final/run.jsonl` is committed and never edited.
+### Final results (reproduce `logs/final/` and `results/final/`)
+
+One run per case file. The logger **appends**, so delete the old `.jsonl` before a rerun.
+
+```bash
+python -m tests.run_eval --cases tests/cases --only a_multistep.yaml --model A --exp final_a_react \
+    --set app.log_dir=logs/final --set app.results_dir=results/final
+python -m tests.run_eval --cases tests/cases --only b_rules_failures.yaml --model A --exp final_b \
+    --set app.log_dir=logs/final --set app.results_dir=results/final
+python -m tests.run_eval --cases tests/cases --only c_nlu.yaml --model A --exp final_c \
+    --set app.log_dir=logs/final --set app.results_dir=results/final
+python -m tests.run_sessions --cases tests/cases/d_memory.yaml --model A \
+    --log-out logs/final/final_d.jsonl --results-out results/final/final_d.csv
+```
+
+| Output | Made by | Contents |
+| --- | --- | --- |
+| `results/final/final_a_react.csv` + `logs/final/final_a_react.jsonl` | `run_eval` | A cases (multi-step, ReAct) |
+| `results/final/final_b.csv` + `logs/final/final_b.jsonl` | `run_eval` | B cases (business rules, failures) |
+| `results/final/final_c.csv` + `logs/final/final_c.jsonl` | `run_eval` | C cases (NLU) |
+| `results/final/final_d.csv` + `logs/final/final_d.jsonl` | `run_sessions` | D cases (memory across sessions; log `exp` is `memory_test`) |
+
+Files in `logs/final/` and `results/final/` are committed and never edited by hand.
+
+### Numbers for the report
+
+```bash
+# Appendix A pass/fail table (reads one results CSV, writes results/final/appendix_a.csv;
+# cases not in that CSV are marked "not run")
+python scripts/appendix_a.py results/final/final_a_react.csv
+
+# cost estimate from the logs (run with -m; the three prices/volumes are your assumptions)
+python -m scripts.cost_estimate \
+    --log logs/final/final_a_react.jsonl --log logs/final/final_b.jsonl \
+    --log logs/final/final_c.jsonl --log logs/final/final_d.jsonl \
+    --conversations-per-day 200 --gpu-cost-per-hour 0.50 --hosted-price-per-million-tokens 0.60
+```
 
 ## Running on BITS Prayogshala
 
