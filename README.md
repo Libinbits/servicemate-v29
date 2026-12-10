@@ -102,7 +102,9 @@ Files in `logs/final/` and `results/final/` are committed and never edited by ha
 # cases not in that CSV are marked "not run")
 python scripts/appendix_a.py results/final/final_a_react.csv
 
-# cost estimate from the logs (run with -m; the three prices/volumes are your assumptions)
+# monthly cost estimate (run with -m)
+# measured from the logs: conversations, tokens per conversation, tokens per second
+# you supply: daily traffic, GPU price per hour, hosted price per 1M tokens (example values below)
 python -m scripts.cost_estimate \
     --log logs/final/final_a_react.jsonl --log logs/final/final_b.jsonl \
     --log logs/final/final_c.jsonl --log logs/final/final_d.jsonl \
