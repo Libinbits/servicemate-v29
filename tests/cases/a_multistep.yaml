@@ -34,7 +34,7 @@
   session_time: "10:00"
   faults: off
   turns:
-    - user: "Cancel Bruno's bath on Friday and book him a bath on Dec 12 at 3pm instead"
+    - user: "Cancel Bruno's bath on Friday and book him a bath on Dec 12 at 2pm instead"
       expect:
         intents: [cancel, book]
         tools: [get_my_bookings]

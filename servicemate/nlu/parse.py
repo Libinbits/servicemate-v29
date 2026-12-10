@@ -3,16 +3,19 @@ from __future__ import annotations
 
 import json
 import re
+from dataclasses import replace
 from datetime import date
 
 from servicemate.config import CFG, path
 from servicemate.core.models import Parsed, Session, SessionState
 from servicemate.llm import client
 from servicemate.memory import budget
-from servicemate.nlu.validator import validate
+from servicemate.nlu.validator import _missing_for, _pets, validate
 from servicemate.obs import logger
 
 _FEW_SHOT = re.compile(r"<!-- FEW_SHOT -->(.*?)<!-- /FEW_SHOT -->", re.DOTALL)
+_ALL_PETS = re.compile(r"\b(?:both|all)\s+(?:of\s+)?(?:my\s+)?pets\b", re.IGNORECASE)
+_PER_PET = {"book", "check_slots"}
 
 
 def _prompt(kind: str, state: SessionState, session: Session) -> str:
@@ -96,7 +99,7 @@ def parse(text: str, state: SessionState, session: Session) -> Parsed:
     if not errors and parsed is not None:
         logger.event(session, "recovery", stage="ok", valid_json=first_json_valid,
                      repaired=False, fallback=False)
-        return parsed
+        return _for_each_pet(text, parsed, state, session)
 
     logger.event(session, "recovery", stage="repair", errors=errors,
                  valid_json=first_json_valid, repaired=False, fallback=False)
@@ -108,8 +111,31 @@ def parse(text: str, state: SessionState, session: Session) -> Parsed:
     if not repair_errors and repaired is not None:
         logger.event(session, "recovery", stage="repaired", valid_json=first_json_valid,
                      repaired=True, fallback=False)
-        return repaired
+        return _for_each_pet(text, repaired, state, session)
 
     logger.event(session, "recovery", stage="fallback", errors=repair_errors,
                  valid_json=first_json_valid, repaired=False, fallback=True)
     return Parsed(intents=[], fallback_question=_fallback_question())
+
+
+def _for_each_pet(text: str, parsed: Parsed, state: SessionState, session: Session) -> Parsed:
+    """Return `parsed` with "both / all my pets" turned into one intent per pet of the customer.
+
+    The model often returns a single book (or slot check) with no pet for such a message. Only
+    intents that have no pet are split; the customer's pets come from the cached list or the
+    gateway (get_my_pets). If the pets can't be loaded, `parsed` is returned unchanged."""
+    if not _ALL_PETS.search(text or ""):
+        return parsed
+    if not any(i.type in _PER_PET and i.pet is None for i in parsed.intents):
+        return parsed
+    pets, _ = _pets(state, session)
+    if not pets:
+        return parsed
+    intents = []
+    for intent in parsed.intents:
+        if intent.type in _PER_PET and intent.pet is None:
+            intents.extend(replace(intent, pet=pet["name"]) for pet in pets)
+        else:
+            intents.append(intent)
+    missing = list(dict.fromkeys(m for i in intents for m in _missing_for(i)))
+    return Parsed(intents=intents, missing=missing, fallback_question=parsed.fallback_question)

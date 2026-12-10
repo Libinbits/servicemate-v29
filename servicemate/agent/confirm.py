@@ -46,6 +46,8 @@ def handle(state: SessionState, text: str, session: Session) -> str | None:
     """Answer a pending confirmation. Returns the reply, or None if `text` is not yes/no.
 
     None means the pending action was dropped and the message is handled as a new one.
+    After a write the reply is built by code from its Result: what was booked / cancelled
+    (then the loop goes on with the next goal, if any) or why it failed (the task ends).
     """
     pending = Pending(**state.pending)
     answer = yes_no(text)
@@ -69,5 +71,16 @@ def handle(state: SessionState, text: str, session: Session) -> str | None:
     state_store.save(session, state)
     if CFG["agent"].get("mode") == "baseline":
         return baseline.after_write(state)
-    return react.run(Parsed([]), state, session)
+    if result.status != "ok":   # refused / system failure: honest reply from code, task ends
+        state.goals, state.scratchpad = [], []
+        state_store.save(session, state)
+        return templates.write_failed(asdict(result))
+    done = templates.write_done(asdict(result))       # the reply states only what really ran
+    if state.goals:
+        state.goals.pop(0)                             # this write finished the current goal
+    if not state.goals:
+        state.scratchpad = []
+        state_store.save(session, state)
+        return done
+    return f"{done} {react.run(Parsed([]), state, session)}"   # next goal of a multi-ask
 

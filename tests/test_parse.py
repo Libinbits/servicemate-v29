@@ -340,3 +340,37 @@ def test_cost_estimator_rejects_non_finite_numbers():
 def test_fake_parse_handles_a_message_with_no_known_intent():
     """A greeting becomes out_of_scope without crashing the intent ordering."""
     assert fake._parse_answer("hello there") == {"intents": [{"type": "out_of_scope"}]}
+
+
+def test_both_my_pets_becomes_one_booking_per_pet(monkeypatch):
+    """A booking for "both my pets" with no pet from the model is split per customer pet."""
+    monkeypatch.setattr(
+        "servicemate.nlu.parse.client.chat",
+        lambda messages, **kwargs: LLMResponse(
+            '{"intents":[{"type":"book","service":"bath","date":"2026-12-15","time":"09:00"}],'
+            '"missing":["pet"]}', None, 10, 5, 1),
+    )
+    monkeypatch.setattr("servicemate.nlu.parse.logger.event", lambda *args, **kwargs: None)
+    state = SessionState(slots={"pets": [{"pet_id": "P002", "name": "Coco"},
+                                         {"pet_id": "P003", "name": "Milo"}]})
+    parsed = parse("Book a bath for both my pets on Dec 15 at 9am", state, _session())
+    assert [(i.type, i.pet, i.time) for i in parsed.intents] == [("book", "Coco", "09:00"),
+                                                                 ("book", "Milo", "09:00")]
+    assert parsed.missing == []
+
+
+def test_eval_slot_match_accepts_yaml_dates_and_case_config_is_restored():
+    """YAML dates compare equal to parsed ISO strings; a case's config applies only inside it."""
+    from datetime import date as _date
+
+    from servicemate.config import CFG
+    from servicemate.core.models import Intent, Parsed
+    from tests import run_eval
+
+    parsed = Parsed([Intent("book", pet="Bruno", date="2026-12-21", time="10:00")])
+    scores = run_eval._compare(parsed, {"slots": {"date": _date(2026, 12, 21), "time": "10:00"}})
+    assert scores["slot_accuracy"] == 1.0
+    before = CFG["agent"]["max_steps"]
+    with run_eval._case_config({"config": {"agent.max_steps": 1}}):
+        assert CFG["agent"]["max_steps"] == 1
+    assert CFG["agent"]["max_steps"] == before

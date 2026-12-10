@@ -6,7 +6,7 @@ import csv
 import json
 import math
 import tempfile
-from contextlib import ExitStack
+from contextlib import ExitStack, contextmanager
 from copy import deepcopy
 from pathlib import Path
 from unittest.mock import patch
@@ -15,6 +15,7 @@ import yaml
 
 from servicemate.agent import manager
 from servicemate.config import CFG, apply_overrides, path
+from servicemate.core import state_store
 from servicemate.core.models import Session, SessionState
 from servicemate.db import seed
 from servicemate.llm import client
@@ -94,7 +95,7 @@ def _compare(parsed, expected: dict) -> dict:
     for name, value in slots.items():
         actual = next((item.get(name) for item in actual_intents if item.get(name) is not None),
                       None)
-        if actual == value:
+        if actual is not None and str(actual) == str(value):   # YAML reads 2026-12-21 as a date
             slot_matches += 1
     slot_accuracy = slot_matches / len(slots) if slots else None
 
@@ -261,6 +262,24 @@ def _baseline_booking_count(session, state, reliability_baseline: dict) -> int:
         gateway.reset_faults()
 
 
+@contextmanager
+def _case_config(case: dict):
+    """Apply the case's `config: {key: value}` overrides (like --set) and restore them after."""
+    overrides = case.get("config") or {}
+    sections = {key.split(".")[0] for key in overrides}
+    saved = {name: deepcopy(CFG.get(name)) for name in sections}
+    try:
+        apply_overrides([f"{key}={json.dumps(value)}" for key, value in overrides.items()])
+        yield
+    finally:
+        for name, value in saved.items():
+            if isinstance(value, dict) and isinstance(CFG.get(name), dict):
+                CFG[name].clear()
+                CFG[name].update(value)
+            else:
+                CFG[name] = value
+
+
 def _run_case(case: dict, fault_baseline: dict, experiment: str) -> list[dict]:
     """Seed an isolated DB, run one YAML case, and return turn metric rows."""
     customer_id = str(case["customer"]).upper()
@@ -306,7 +325,7 @@ def _run_case(case: dict, fault_baseline: dict, experiment: str) -> list[dict]:
             exp=experiment,
             case=case["id"],
         )
-        state = SessionState()
+        state = state_store.load_or_create(customer_id, session)   # as the CLI: resume a pending
         last_session, last_state = session, state
         for turn in session_spec.get("turns", []):
             turn_number += 1
@@ -382,7 +401,8 @@ def run(argv: list[str] | None = None) -> Path:
             CFG["app"]["db_path"] = str(Path(directory) / "eval.sqlite3")
             for case in cases:
                 seed.reset()
-                rows.extend(_run_case(case, original_reliability, args.exp))
+                with _case_config(case):
+                    rows.extend(_run_case(case, original_reliability, args.exp))
     finally:
         CFG["app"]["db_path"] = original_db_path
         CFG["default_model"] = original_default_model

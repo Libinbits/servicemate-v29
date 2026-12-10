@@ -135,7 +135,8 @@ def slots_text(service: str, iso_date: str, time: str | None, data: dict) -> str
 
 def unavailable() -> str:
     """Return the honest reply when a read tool is down."""
-    return "I can't fetch that right now — please try again in a few minutes."
+    return ("Sorry, I can't check that right now: our system is temporarily unavailable. "
+            "Please try again later.")
 
 
 def remembered() -> str:
@@ -157,9 +158,11 @@ def _observed(state: SessionState, tool: str) -> list[tuple[dict, dict]]:
 
 
 def _pet_name(state: SessionState, pet_id: str | None) -> str:
-    for _, pets in _observed(state, "get_my_pets"):
+    """Return the name of the pet with this id (looked up by id, never guessed from the task)."""
+    cached = [(None, state.slots.get("pets") or [])]
+    for _, pets in [*_observed(state, "get_my_pets"), *cached]:
         for pet in pets or []:
-            if pet.get("pet_id") == pet_id:
+            if isinstance(pet, dict) and pet.get("pet_id") == pet_id:
                 return pet["name"]
     return state.slots.get("pet") or str(pet_id)
 
@@ -186,6 +189,17 @@ def describe_write(tool: str, args: dict, state: SessionState) -> str:
                             f"{fmt_date(b.get('date'))} at {fmt_time(b.get('start'))} ({ref})")
         return f"cancel booking {ref}"
     return f"{tool} {args}"
+
+
+def write_failed(result: dict) -> str:
+    """Return the honest reply for a confirmed write that did not succeed (nothing changed)."""
+    action = ("cancel that booking" if result.get("tool") == "cancel_booking"
+              else "complete the booking")
+    if result.get("status") == "refused":
+        return (f"Sorry, I couldn't {action}: {result.get('error')} Nothing has been changed. "
+                "Is there anything else I can help you with?")
+    return (f"Sorry, our booking system is temporarily unavailable, so I couldn't {action}. "
+            "Nothing has been changed. Please try again later.")
 
 
 def write_done(result: dict) -> str:
