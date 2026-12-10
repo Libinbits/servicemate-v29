@@ -226,8 +226,21 @@ def _turn_result_row(case: dict, turn_number: int, reply: str, parsed, state: Se
 
 
 def _booking_count(session, state) -> int:
-    """Count this customer's bookings through the public gateway."""
-    result = gateway.call("get_my_bookings", {"status": "all"}, session, state)
+    """Count this customer's bookings through the public gateway, with fault injection off.
+
+    Measurement must not depend on the unreliable back-end: a fresh SessionState ignores tools
+    the case blocked, and the fault rate, after-commit fault and forced failures are switched
+    off for this one call, then restored. `state` is kept for the callers' signature only."""
+    reliability = CFG["reliability"]
+    saved = deepcopy(reliability)
+    try:
+        reliability["fault_rate"] = 0
+        reliability["fail_after_commit"] = False
+        with patch.dict(gateway._forced, clear=True):          # pylint: disable=protected-access
+            result = gateway.call("get_my_bookings", {"status": "all"}, session, SessionState())
+    finally:
+        reliability.clear()
+        reliability.update(saved)
     if result.status != "ok":
         raise RuntimeError(f"could not measure end state: {result.status}")
     return len(result.data)

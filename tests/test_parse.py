@@ -335,3 +335,8 @@ def test_cost_estimator_rejects_non_finite_numbers():
     for value in ("nan", "inf", "-inf"):
         with pytest.raises(argparse.ArgumentTypeError, match="finite"):
             _positive_number(value)
+
+
+def test_fake_parse_handles_a_message_with_no_known_intent():
+    """A greeting becomes out_of_scope without crashing the intent ordering."""
+    assert fake._parse_answer("hello there") == {"intents": [{"type": "out_of_scope"}]}

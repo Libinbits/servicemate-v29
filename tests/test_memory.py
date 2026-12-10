@@ -62,3 +62,19 @@ def test_usual_booking_uses_frequent_history_and_preferences(session):
     assert found["pet"] == "Bruno"
     assert found["groomer"] == "Ravi"
     assert found["service"] in CFG["rules"]["service_minutes"]
+
+
+def test_run_sessions_writes_one_csv_row_per_case(tmp_path):
+    """The memory runner's results CSV has a row per case with a pass flag."""
+    import csv
+    from tests import run_sessions
+
+    case = {"id": "D-X", "customer": "C001", "memory_absent": ["groomer_pref"],
+            "sessions": [{"turns": ["I prefer Ravi", "no"]}]}
+    rows = [run_sessions._result_row(case, "A", []),
+            run_sessions._result_row({**case, "id": "D-Y"}, "A", ["D-Y: expected x"])]
+    out = tmp_path / "d.csv"
+    run_sessions._write_results(out, rows)
+    read = list(csv.DictReader(out.open(encoding="utf-8")))
+    assert [(r["case_id"], r["turns"], r["passed"]) for r in read] == [("D-X", "2", "True"),
+                                                                       ("D-Y", "2", "False")]
