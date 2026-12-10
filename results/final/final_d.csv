@@ -1,0 +1,4 @@
+case_id,category,customer,model,sessions,turns,memory_has,memory_absent,failures,passed
+D-MEMORY-01,returning_customer,C001,A,4,7,{},"[""groomer_pref""]",,True
+D-MEMORY-02,returning_customer,C001,A,1,2,{},"[""groomer_pref""]",,True
+D-MEMORY-03,returning_customer,C002,A,1,1,{},"[""groomer_pref""]",,True

@@ -221,21 +221,23 @@ def test_fallback_not_used_when_requested_time_is_taken(session, state, scripted
     scripted_llm(agent=[CHECK, "10:00 is taken. Free: 11:00 am, 11:30 am."])   # 10:00 taken
     reply = react.run(Parsed([Intent("book", pet="Bruno", service="full_groom",
                                      date="2026-12-21", time="10:00")]), state, session)
-    assert reply.startswith("10:00 is taken") and state.pending is None
+    assert reply.startswith("Sorry, 10:00 am isn't free.") and state.pending is None
+    assert "11:00 am (Ravi)" in reply                    # free times come from check_slots
 
 
 def test_fallback_not_used_for_other_goals(session, state, scripted_llm):
     scripted_llm(agent=[CHECK_11, "Yes, 11:00 am is free."])
     reply = react.run(Parsed([Intent("check_slots", service="full_groom", date="2026-12-21",
                                      time="11:00")]), state, session)
-    assert reply == "Yes, 11:00 am is free." and state.pending is None
+    assert reply.startswith("Yes, 11:00 am is free. Free slots") and state.pending is None
 
 
 def test_fallback_not_offered_again_after_booking_ran(session, state, scripted_llm):
-    scripted_llm(agent=[CHECK_11, "Free slots: 11:00 am. Want it?", "All set."])
+    scripted_llm(agent=[CHECK_11, "Free slots: 11:00 am. Want it?"])
     react.run(Parsed([BOOK_11]), state, session)
-    reply = confirm.handle(state, "yes", session)           # write runs, loop resumes
-    assert state.pending is None and reply == "All set."
+    reply = confirm.handle(state, "yes", session)           # write runs: reply built by code
+    assert state.pending is None and reply.startswith("Your full groom for Bruno is booked")
+    assert not state.goals and not state.scratchpad       # task finished, nothing offered again
     assert [r["tool"] for r in state.turn_results if r["status"] == "ok"][-1] == "book_grooming"
 
 
@@ -246,8 +248,8 @@ def test_code_checks_slots_when_model_answers_from_memory(session, state, script
     reply = react.run(Parsed([Intent("book", pet="Bruno", service="full_groom", date="2026-12-21",
                                      time="10:00")]), state, session)        # 10:00 is taken
     assert "60 minutes" not in reply and "10:00 am isn't free" in reply and "11:00 am" in reply
-    tools = [r["tool"] for r in state.turn_results]          # + a lookup: is it Bruno's own?
-    assert "check_slots" in tools and tools[-1] == "get_my_bookings" and state.pending is None
+    tools = [r["tool"] for r in state.turn_results]          # no extra bookings lookup
+    assert "check_slots" in tools and "get_my_bookings" not in tools and state.pending is None
 
 
 def test_view_bookings_goal_is_answered_from_real_bookings(session, state, scripted_llm):
@@ -259,6 +261,7 @@ def test_view_bookings_goal_is_answered_from_real_bookings(session, state, scrip
 
 def test_booking_the_pet_already_has_is_reported_not_offered(session, state, scripted_llm):
     scripted_llm(agent=["That time is taken, try 11:30 am."])
+    state.history = [{"role": "assistant", "content": "Your bath for Bruno is booked (B1001)."}]
     reply = react.run(Parsed([Intent("book", pet="Bruno", service="bath", date="2026-12-04",
                                      time="11:00")]), state, session)   # B1001 in B's seed
     assert reply == "Bruno already has a bath booked on Fri 4 Dec at 11:00 am with Ravi (B1001)."
@@ -313,10 +316,11 @@ def test_cancel_fallback_when_model_answers_cancel_with_slots(session, state, sc
 
 
 def test_cancel_fallback_not_used_after_cancel_ran(session, state, scripted_llm):
-    scripted_llm(agent=["Sure, I can help with that.", "Done, it's cancelled."])
-    react.run(Parsed([CANCEL_FRI]), state, session)
-    reply = confirm.handle(state, "yes", session)             # cancel runs, loop resumes
-    assert reply == "Done, it's cancelled." and state.pending is None
+    llm = scripted_llm(agent=["Sure, I can help with that."])
+    react.run(Parsed([CANCEL_FRI]), state, session)            # code looks the booking up
+    reply = confirm.handle(state, "yes", session)             # cancel runs: reply from code
+    assert reply == "Booking B1001 is cancelled." and state.pending is None
+    assert llm.calls == []                                     # no model step for a cancel
     assert [r["tool"] for r in state.turn_results if r["status"] == "ok"][-1] == "cancel_booking"
 
 
@@ -411,14 +415,14 @@ def test_guard_blocks_other_customers_pet_when_pets_known(state):
 # --- whole turns, restart and logging ------------------------------------------------------------
 
 def test_full_booking_turns_and_log(session, state, scripted_llm, read_log):
-    llm = scripted_llm(parse=[parse_answer(BOOK)], agent=[CHECK, BOOK_CALL, DONE])
+    llm = scripted_llm(parse=[parse_answer(BOOK)], agent=[CHECK, BOOK_CALL])
     first = manager.handle_turn(session, state, "Book a full groom for Bruno on Dec 21 at 10am")
     assert first.startswith("Please confirm:")
     second = manager.handle_turn(session, state, "yes")
     assert "booked" in second and state.pending is None
     assert set(state.slots) <= {"pets"}          # task slots cleared; the pet list is kept
     log = read_log()
-    assert sum(l["event"] == "llm" for l in log) == len(llm.calls) == 4
+    assert sum(l["event"] == "llm" for l in log) == len(llm.calls) == 3   # reply after the write: code
     tools = [l["tool"] for l in log if l["event"] == "tool"]
     assert tools[-2:] == ["check_slots", "book_grooming"] and tools.count("book_grooming") == 1
     assert all(l["cust"].startswith("h:") and "C001" not in str(l) for l in log)
@@ -549,3 +553,69 @@ def test_a_multistep_cases_are_well_formed():
             assert s["session_date"] and s["turns"]
             assert all("user" in t and "expect" in t for t in s["turns"])
         assert "bookings_added" in case["end_state"]
+
+
+# --- final-eval fixes: cancel by code, replies after a write, bare yes ------------------------
+
+def test_cancel_goal_is_looked_up_by_code_without_the_model(session, state, scripted_llm):
+    llm = scripted_llm(agent=[ToolCall("get_my_pets", {}, "p")])   # must not be asked
+    reply = react.run(Parsed([CANCEL_FRI]), state, session)
+    assert reply.startswith("Please confirm:") and "B1001" in reply
+    assert state.pending["tool"] == "cancel_booking" and llm.calls == []
+    assert [r["tool"] for r in state.turn_results] == ["get_my_bookings"]
+
+
+def test_cancel_then_book_goes_on_to_the_booking_after_yes(session, state, scripted_llm):
+    scripted_llm(agent=[CHECK_11, "11:00 am is free."])     # booking steps, after the cancel
+    react.run(Parsed([CANCEL_FRI, BOOK_11]), state, session)
+    reply = confirm.handle(state, "yes", session)             # cancel runs, then the booking
+    assert reply.startswith("Booking B1001 is cancelled. Please confirm:")
+    assert state.pending["tool"] == "book_grooming"
+
+
+def test_failed_write_after_yes_reports_a_system_problem(session, state, scripted_llm):
+    scripted_llm(agent=[CHECK_11, "Free slots: 11:00 am. Want it?"])
+    react.run(Parsed([BOOK_11]), state, session)
+    gateway.force_failures("book_grooming", 3)
+    reply = confirm.handle(state, "yes", session)
+    assert "temporarily unavailable" in reply and "booked" not in reply
+    assert state.pending is None and not state.goals
+
+
+def test_refused_write_after_yes_gives_the_rule_reason(session, state):
+    state.pending = asdict(Pending(kind="tool", tool="book_grooming", idem_key="k1",
+                                   args={"pet_id": "P001", "slot_id": "SL-NOPE",
+                                         "service": "full_groom"}, summary="x"))
+    reply = confirm.handle(state, "yes", session)
+    assert reply.startswith("Sorry, I couldn't complete the booking: I can't find that slot.")
+    assert "Nothing has been changed" in reply
+
+
+def test_failed_slot_check_gets_an_honest_reply_from_code(session, state, scripted_llm):
+    scripted_llm(agent=[CHECK_11, "Let's try again later, Bruno will love it!"])
+    gateway.force_failures("check_slots", 3)
+    reply = react.run(Parsed([BOOK_11]), state, session)
+    assert reply == templates.unavailable() and state.pending is None
+
+
+def test_bare_yes_with_nothing_pending_does_not_rerun_the_last_request(session, state,
+                                                                       scripted_llm):
+    llm = scripted_llm(parse=[parse_answer(BOOK)])           # what a re-parse would return
+    reply = manager.handle_turn(session, state, "yes")
+    assert reply == templates.nothing_pending() and llm.calls == []
+    assert state.turn_results == []
+
+
+def test_guard_lets_contractions_through(state):
+    state.slots["pets"] = [{"pet_id": "P001", "name": "Bruno"}]
+    for reply in (templates.nothing_pending(), "Let's try another time for Bruno's bath."):
+        assert guard.check(reply, state) == reply
+    assert guard.check("Coco's bath is at 2 pm.", state) == guard.NOT_YOURS   # still blocked
+
+
+def test_confirmation_names_the_pet_of_the_pet_id(state):
+    state.slots.update(pet="Coco", pets=[{"pet_id": "P002", "name": "Coco"},
+                                         {"pet_id": "P003", "name": "Milo"}])
+    summary = templates.describe_write("book_grooming", {"pet_id": "P003", "slot_id": "x",
+                                                         "service": "bath"}, state)
+    assert summary.startswith("bath for Milo")

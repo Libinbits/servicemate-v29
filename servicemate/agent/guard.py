@@ -29,7 +29,10 @@ NOT_PETS = {"Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun", "Monday", "Tuesday"
             "Today", "Tomorrow", "Tonight", "Morning", "Afternoon", "Evening",
             "Pawfect", "Grooming", "ServiceMate", "Groomer", "Bath", "Nail", "Haircut", "Full",
             "Groom", "AM", "PM", "Booking", "Slot", "Slots",
-            "Yes", "No", "Please", "You", "Your", "Example", "Instance", "More", "Now"}
+            "Yes", "No", "Please", "You", "Your", "Example", "Instance", "More", "Now",
+            # contractions such as "Let's" / "There's" / "It's" are not pet names
+            "Let", "It", "That", "This", "Here", "There", "What", "Who", "Where", "When", "How",
+            "He", "She", "Everyone", "Everything", "Nothing", "Someone", "One"}
 NOT_YOURS = "Sorry, I can only share details of your own bookings."
 
 

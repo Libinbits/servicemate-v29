@@ -32,6 +32,9 @@ def handle_turn(session: Session, state: SessionState, text: str) -> str:
         if reply is not None:
             return _finish(session, state, text, reply, path="confirm")
 
+    if confirm.yes_no(text) and not state.goals:          # bare yes/no, nothing to answer:
+        # parsing it would only re-read the last request from the history and run it again
+        return _finish(session, state, text, templates.nothing_pending(), path="fallback")
     parsed = parse.parse(text, state, session)            # step 3
     parsed = _merge_open_goals(state, parsed)
     if confirm.yes_no(text) and all(i.type == "out_of_scope" for i in parsed.intents):
